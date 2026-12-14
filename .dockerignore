@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+*.recover.json
+*.recover.json.tmp
+*_unlocked.pdf
+smart_passwords.txt
+passwords.txt
+build/
+dist/
+*.egg-info/

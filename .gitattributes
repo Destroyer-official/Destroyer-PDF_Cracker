@@ -1,0 +1,8 @@
+# Normalize line endings to LF in the repository (Windows checkouts convert on checkout)
+* text=auto eol=lf
+
+# Binary assets
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,56 @@
+# Destroyer PDF Security Suite — Production Packaging
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "destroyer-pdf"
+version = "2.0.0"
+description = "Destroyer PDF Security Suite — audit, AES-256 hardening, authorized password recovery, smart wordlists and fast TUI"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Destroyer" }]
+dependencies = [
+    "pypdf>=5.0.0",
+    "cryptography>=42.0.0",
+    "pycryptodome>=3.20.0",
+    "rich>=13.0.0",
+]
+keywords = ["pdf", "security", "password-recovery", "wordlist", "audit", "aes-256"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+tui = ["rich>=13.0.0"]
+
+[project.scripts]
+destroyer-pdf = "main:main"
+destroyer-tui = "destroyer_tui:main"
+
+[tool.setuptools]
+py-modules = [
+    "main",
+    "pdf_auditor",
+    "pdf_encryptor",
+    "pdf_recover",
+    "password_forge",
+    "wordlist_bridge",
+    "smart_patterns",
+    "destroyer_tui",
+    "pdf_cracker",
+]
+packages = ["destroyer", "destroyer.core", "destroyer.generators", "destroyer.models", "destroyer.osint", "destroyer.exporters"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

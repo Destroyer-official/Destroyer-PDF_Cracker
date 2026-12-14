@@ -158,3 +158,17 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
+
+# Recovery artefacts
+*.recover.json
+*.recover.json.tmp
+*_unlocked.pdf
+smart_passwords.txt
+wl_*.txt
+wordlists/*.txt
+!profiles/*.json
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/

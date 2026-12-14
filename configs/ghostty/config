@@ -1,0 +1,62 @@
+# Ghostty config — Destroyer PDF Security Suite (production preset)
+# Copy to:  ~/.config/ghostty/config  (Linux/macOS)
+#           %LOCALAPPDATA%\ghostty\config.ghostty  (Windows, if using Ghostty/WSL)
+# Ghostty: GPU-accelerated, native-feel, fast terminal emulator.
+# Docs: https://ghostty.org/docs/config
+
+# --- Shell -------------------------------------------------------------------
+shell-integration = zsh
+# On Windows use PowerShell via WSL or:  powershell.exe -NoLogo
+
+# --- Font (fast + legible for wide tables / progress bars) -------------------
+font-family = JetBrains Mono
+font-size = 13
+font-feature = +calt, +liga
+adjust-cell-height = 2
+
+# --- Window ------------------------------------------------------------------
+window-padding-x = 12
+window-padding-y = 12
+window-decoration = true
+confirm-close-surface = true
+quit-after-last-window-closed = false
+maximize = true
+
+# --- Performance: GPU rendering defaults are already on; keep scrollback sane -
+scrollback-limit = 10000000
+
+# --- Theme (Tokyo Night reads well with Rich dashboards) ---------------------
+theme = TokyoNight
+
+# --- Cursor ------------------------------------------------------------------
+cursor-style = block
+cursor-style-blink = true
+
+# --- Copy / paste ------------------------------------------------------------
+copy-on-select = clipboard
+right-click-action = copy
+
+# --- Splits: run a crack in one pane while watching logs in another ---------
+keybind = ctrl+shift+e=new_split:right
+keybind = ctrl+shift+o=new_split:down
+keybind = ctrl+shift+w=close_surface
+keybind = ctrl+shift+alt+h=goto_split:left
+keybind = ctrl+shift+alt+l=goto_split:right
+keybind = ctrl+shift+alt+j=goto_split:bottom
+keybind = ctrl+shift+alt+k=goto_split:top
+
+# --- Tabs --------------------------------------------------------------------
+keybind = ctrl+shift+t=new_tab
+keybind = ctrl+shift+alt+1=goto_tab:1
+keybind = ctrl+shift+alt+2=goto_tab:2
+keybind = ctrl+shift+alt+3=goto_tab:3
+
+# --- Destroyer quick actions (edit paths to your clone) ----------------------
+# Ctrl+Shift+R : launch the fast TUI
+keybind = ctrl+shift+r=text:\x1b[27;5;82~ python destroyer_tui.py\r
+# Ctrl+Shift+S : smart wordlist help
+keybind = ctrl+shift+s=text:\x1b[27;5;83~ python main.py smart --help\r
+
+# --- Alerts ------------------------------------------------------------------
+audible-bell = false
+visual-bell = false
