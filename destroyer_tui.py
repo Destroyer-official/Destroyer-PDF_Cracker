@@ -33,7 +33,12 @@ def _run(argv):
 
 def _ask(label, default=""):
     value = Prompt.ask(label, default=default or None) if default else Prompt.ask(label, default="")
-    return (value or "").strip()
+    value = (value or "").strip()
+    # Users often paste quoted paths ("C:\...file.pdf") — strip the quotes
+    # so they don't become part of the filename.
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1].strip()
+    return value
 
 
 def _menu(console):

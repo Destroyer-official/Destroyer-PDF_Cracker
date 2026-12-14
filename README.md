@@ -284,7 +284,8 @@ Choose [1/2/3/4/5/6/7/8/0] (0):
 ```
 
 Behavior notes: an invalid choice simply re-prompts (the TUI never crashes on
-typos); after each action it pauses (“Press Enter to continue…”) and returns to
+typos); pasted paths may include surrounding quotes (`"C:\...file.pdf"`) — they
+are stripped automatically; after each action it pauses (“Press Enter to continue…”) and returns to
 the menu; `Ctrl+C` interrupts the current action and returns to the menu; `0`
 exits cleanly. Empty answers skip optional fields.
 
