@@ -98,20 +98,68 @@ def cli_encrypt(args):
     render_encryption_summary(result)
 
 
+VERSION = "3.0.0"
+
+
 def cli_password_check(args):
-    entropy, label, color = calculate_entropy(args.password)
+    """NIST SP 800-63B-4 / zxcvbn-style assessment (v3.0; was Shannon-only)."""
+    import json as _json
+
+    from strength_v2 import assess_password
+
+    result = assess_password(
+        args.password,
+        breached_file=getattr(args, "breached_file", None),
+        use_hibp=getattr(args, "hibp", False),
+    )
+    data = result.to_dict()
+    if getattr(args, "json", False):
+        print(_json.dumps(data, indent=2))
+        return
+
+    def fmt_years(value):
+        return "effectively uncrackable" if value is None or value < 0 else f"{value:,.3g} years"
+
     if Console:
         console = Console()
         txt = Text()
-        txt.append("🔑 Password Entropy & Resilience Analysis\n\n", style="bold white")
-        txt.append(f"Password Length:  {len(args.password)} characters\n")
-        txt.append(f"Shannon Entropy:  {entropy:.2f} bits\n", style="bold cyan")
-        txt.append(f"Security Rating:  {label}\n", style=color)
+        txt.append("🔑 Password Strength (NIST SP 800-63B-4 guess-number model)\n\n", style="bold white")
+        txt.append(f"Password Length:   {len(args.password)} characters\n")
+        txt.append(f"Guesses (log10):   {data['guesses_log10']:.1f}  (score {data['score']}/4)\n", style="bold cyan")
+        txt.append(f"Entropy (guesses): {data['entropy_bits']:.1f} bits\n")
+        txt.append(f"Shannon entropy:   {data['shannon_entropy_bits']:.1f} bits (legacy metric)\n")
+        txt.append(f"Blocklisted:       {'YES — reject' if data['blocklisted'] else 'no'}\n",
+                   style="bold red" if data["blocklisted"] else "")
+        if data.get("breached") is not None:
+            txt.append(f"Breached corpus:   {'FOUND' if data['breached'] else 'not found'}"
+                       f"{' (' + format(data['breach_count'] or 0, ',') + ' occurrences)' if data['breach_count'] else ''}\n",
+                       style="bold red" if data["breached"] else "")
+        txt.append(f"NIST compliant:    {'yes' if data['nist_compliant'] else 'NO'}\n",
+                   style="bold green" if data["nist_compliant"] else "bold red")
+        for warning in data["nist_warnings"]:
+            txt.append(f"  ! {warning}\n", style="yellow")
+        if data["matches"]:
+            kinds = ", ".join(sorted({str(m["kind"]) for m in data["matches"]}))
+            txt.append(f"Segments:          {kinds}\n")
+        for item in data["feedback"]:
+            txt.append(f"  • {item}\n", style="dim")
+        proj = (data.get("projections") or {}).get("2030", {})
+        if proj:
+            txt.append(f"\nExpected crack time in 2030 (hardware-growth model):\n", style="bold white")
+            for scenario in ("offline_fast_hash_gpu", "offline_pdf_r6_gpu", "offline_slow_hash", "online_throttled"):
+                if scenario in proj:
+                    txt.append(f"  {scenario:24s} {fmt_years(proj[scenario])}\n")
         console.print(Panel(txt, border_style="cyan"))
     else:
         print(f"Password Length: {len(args.password)}")
-        print(f"Entropy: {entropy:.2f} bits")
-        print(f"Rating: {label}")
+        print(f"Guesses (log10): {data['guesses_log10']:.1f} (score {data['score']}/4)")
+        print(f"Entropy: {data['entropy_bits']:.1f} bits")
+        print(f"Blocklisted: {'YES' if data['blocklisted'] else 'no'}")
+        print(f"NIST compliant: {'yes' if data['nist_compliant'] else 'NO'}")
+        for warning in data["nist_warnings"]:
+            print(f"  ! {warning}")
+        for item in data["feedback"]:
+            print(f"  • {item}")
 
 
 # --------------------------------------------------------------------------- #
@@ -1152,11 +1200,176 @@ def _add_smart_parser(subparsers):
     sm.add_argument("-q", "--quiet", action="store_true", help="Minimal output")
 
 
+def _crack_stream(pdf_path, candidates, output_path, workers, quiet=False):
+    """Stream candidates into the recovery engine (shared by pcfg/rules)."""
+    from pdf_recover import RecoveryEngine, extract_decrypted
+
+    engine = RecoveryEngine(pdf_path, checkpoint_path=None)
+    result = engine.recover(
+        candidates,
+        total=None,
+        workers=max(1, workers or (os.cpu_count() or 1)),
+        output_path=None,
+    )
+    if result.password:
+        out = output_path or (pdf_path.rsplit(".", 1)[0] + "_unlocked.pdf")
+        extract_decrypted(pdf_path, result.password, out)
+        print(f"[+] Password recovered: {result.password!r} after {result.attempts:,} attempts")
+        print(f"[+] Decrypted copy: {out}")
+        return 0
+    print("[-] Password not in candidate space (exit 2)")
+    return 2
+
+
+def cli_pcfg(args):
+    """Train a PCFG from a corpus and generate candidates in probability order."""
+    from pcfg_engine import PCFGError, train_pcfg_from_file, write_wordlist
+
+    try:
+        model = train_pcfg_from_file(args.corpus, weighted=args.weighted)
+    except (OSError, PCFGError) as error:
+        raise SystemExit(f"Error: {error}")
+
+    if getattr(args, "knowledge", None):
+        terms = []
+        with open(args.knowledge, "r", encoding="utf-8", errors="ignore") as handle:
+            terms = [line.strip() for line in handle if line.strip()]
+        added = model.add_knowledge(terms, boost=args.knowledge_boost)
+        print(f"[i] Injected {added} knowledge terms (boost={args.knowledge_boost})")
+
+    if args.export_ruleset:
+        written = model.export_hashcat_ruleset(args.export_ruleset)
+        print(f"[+] Hashcat PCFG ruleset exported to {args.export_ruleset}: "
+              f"{len(written)} files (use with: hashcat -a 4 <hash> {args.export_ruleset})")
+
+    print(f"[i] Trained on {model.source_passwords:,} passwords; candidate space ~{model.estimate_space():,}")
+
+    def candidates():
+        generated = model.generate(
+            max_candidates=args.max or 0,
+            contains=args.contains or (),
+            min_len=args.min_len,
+            max_len=args.max_len,
+        )
+        yield from generated
+        if args.markov:
+            seen_train = []
+            with open(args.corpus, "r", encoding="utf-8", errors="ignore") as handle:
+                seen_train = [line.strip() for line in handle if line.strip()]
+            model.markov_train(seen_train)
+            yield from model.generate_markov(args.markov, seed=args.seed,
+                                             min_len=args.min_len, max_len=args.max_len)
+
+    if args.crack:
+        raise SystemExit(_crack_stream(args.crack, candidates(), args.crack_output, args.workers))
+    count = write_wordlist(candidates(), args.output)
+    print(f"[+] {count:,} PCFG candidates written to {args.output}")
+
+
+def cli_rules(args):
+    """Apply a hashcat-style rule file / built-in ruleset to a wordlist."""
+    from mangling_engine import (
+        ManglingError,
+        apply_rules_stream,
+        builtin_ruleset,
+        parse_rules_file,
+    )
+
+    try:
+        if args.ruleset:
+            rules = builtin_ruleset(args.ruleset)
+        elif args.rules_file:
+            rules = parse_rules_file(args.rules_file)
+        else:
+            raise SystemExit("Error: pass --ruleset NAME or -r RULEFILE (see --list-rulesets)")
+        with open(args.wordlist, "r", encoding="utf-8", errors="ignore") as handle:
+            words = [line.rstrip("\n") for line in handle if line.strip()]
+    except (OSError, ManglingError) as error:
+        raise SystemExit(f"Error: {error}")
+
+    def candidates():
+        yield from apply_rules_stream(words, rules, min_len=args.min_len, max_len=args.max_len)
+
+    limited = itertools.islice(candidates(), args.max) if args.max else candidates()
+    if args.crack:
+        raise SystemExit(_crack_stream(args.crack, limited, args.crack_output, args.workers))
+    count = 0
+    with open(args.output, "w", encoding="utf-8", newline="\n") as handle:
+        for candidate in limited:
+            handle.write(candidate + "\n")
+            count += 1
+    print(f"[+] {count:,} mangled candidates written to {args.output} ({len(rules)} rules)")
+
+
+def cli_forensics(args):
+    """Deep forensic audit: signatures, active content, compliance, PQC."""
+    import json as _json
+
+    from pdf_forensics import analyze_pdf, to_sarif
+
+    report = analyze_pdf(args.file, password=args.password)
+    data = report.to_dict()
+
+    if args.sarif:
+        with open(args.sarif, "w", encoding="utf-8") as handle:
+            _json.dump(to_sarif(report), handle, indent=2)
+        print(f"[+] SARIF report written to {args.sarif}")
+    if args.json:
+        payload = _json.dumps(data, indent=2)
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+        else:
+            print(payload)
+        return
+
+    enc = data["encryption"] or {}
+    print(f"PDF forensics: {args.file}")
+    print(f"  Version {data['header_version'] or '?'} | pages {data['page_count']} | "
+          f"size {data['file_size']:,} bytes | incremental updates {data['structure'].get('incremental_updates', 0)}")
+    print(f"  Encryption: {enc.get('algorithm', 'none')} (V={enc.get('version')} R={enc.get('revision')})")
+    print(f"  Signatures: {len(data['signatures'])} | PDF/A declared: {bool(data['compliance'].get('pdf_a'))} | "
+          f"ML-DSA present: {bool(data['quantum'].get('ml_dsa_present'))}")
+    print(f"  Risk score: {data['risk_score']}/100 (grade {data['grade']})")
+    for finding in report.findings:
+        print(f"  [{finding.severity.upper():8s}] {finding.id}: {finding.title}")
+        print(f"             {finding.detail}")
+        if finding.recommendation:
+            print(f"             -> {finding.recommendation}")
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as handle:
+            _json.dump(data, handle, indent=2)
+
+
+def cli_export_hash(args):
+    """Export the $pdf$ hash line + suggested hashcat mode for a PDF."""
+    from hashcat_bridge import BridgeError, build_hashcat_command, command_to_string, extract_pdf_hash, find_tool
+
+    try:
+        mode, line, _fields = extract_pdf_hash(args.file)
+    except BridgeError as error:
+        raise SystemExit(f"Error: {error}")
+    print(f"[i] hashcat mode: {mode}")
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        print(f"[+] Hash written to {args.output}")
+    else:
+        print(line)
+    if getattr(args, "hashcat_wordlist", None):
+        hash_file = args.output or "<hashfile>"
+        argv = build_hashcat_command(args.file, hash_file, wordlist=args.hashcat_wordlist, attack="dictionary")
+        tool = find_tool("hashcat")
+        print(f"[i] hashcat found: {tool or 'NOT FOUND (install hashcat for GPU attacks; native engine otherwise)'}")
+        print(f"[i] Suggested command: {command_to_string(argv)}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="destroyer-pdf",
         description="Destroyer PDF Security Suite: Modern Auditing & Hardening",
     )
+    parser.add_argument("--version", action="version", version=f"destroyer-pdf {VERSION}")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Audit subcommand
@@ -1178,9 +1391,60 @@ def main():
     encrypt_parser.add_argument("--no-annotations", action="store_true", help="Restrict comments and annotations")
     encrypt_parser.add_argument("--no-forms", action="store_true", help="Restrict form filling")
 
-    # Password check subcommand
-    pwd_parser = subparsers.add_parser("check-password", help="Evaluate password entropy against dictionary attacks")
+    # Password check subcommand (v3.0: NIST guess-number model)
+    pwd_parser = subparsers.add_parser("check-password", help="NIST SP 800-63B-4 strength assessment (guess-number model, blocklist, crack-time projections)")
     pwd_parser.add_argument("password", help="Password string to analyze")
+    pwd_parser.add_argument("--json", action="store_true", help="Structured JSON output")
+    pwd_parser.add_argument("--breached-file", metavar="PATH",
+                            help="Plaintext breached corpus to check against (offline)")
+    pwd_parser.add_argument("--hibp", action="store_true",
+                            help="Also check Have I Been Pwned via k-anonymity (network; only 5-char SHA-1 prefix sent)")
+
+    # PCFG generation subcommand (v3.0)
+    pcfg_parser = subparsers.add_parser("pcfg", help="Train a PCFG on a corpus and generate candidates in probability order")
+    pcfg_parser.add_argument("corpus", help="Training corpus, one password per line")
+    pcfg_parser.add_argument("-o", "--output", default="pcfg_candidates.txt", help="Output wordlist (default: pcfg_candidates.txt)")
+    pcfg_parser.add_argument("--max", type=int, default=0, help="Stop after N candidates (0 = exhaust model space)")
+    pcfg_parser.add_argument("--contains", action="append", metavar="FRAG", help="Only emit candidates containing FRAG (repeatable)")
+    pcfg_parser.add_argument("--knowledge", metavar="FILE", help="External knowledge/profile terms to inject (one per line)")
+    pcfg_parser.add_argument("--knowledge-boost", type=int, default=50, help="Pseudo-count boost for knowledge terms (default 50)")
+    pcfg_parser.add_argument("--weighted", action="store_true", help="Corpus lines are count:password")
+    pcfg_parser.add_argument("--export-ruleset", metavar="DIR", help="Also export a hashcat -a 4 PCFG ruleset directory")
+    pcfg_parser.add_argument("--markov", type=int, default=0, metavar="N", help="Append N novel Markov-generated candidates")
+    pcfg_parser.add_argument("--seed", type=int, default=0, help="Seed for Markov generation (default 0)")
+    pcfg_parser.add_argument("--min-len", type=int, default=1)
+    pcfg_parser.add_argument("--max-len", type=int, default=64)
+    pcfg_parser.add_argument("--crack", metavar="PDF", help="Test generated candidates against this PDF")
+    pcfg_parser.add_argument("--crack-output", metavar="PDF", help="Decrypted output path for --crack")
+    pcfg_parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+
+    # Mangling rules subcommand (v3.0)
+    rules_parser = subparsers.add_parser("rules", help="Apply hashcat-style mangling rules to a wordlist")
+    rules_parser.add_argument("wordlist", help="Base wordlist, one word per line")
+    rules_parser.add_argument("-r", "--rules-file", metavar="FILE", help="Hashcat .rule file to apply")
+    rules_parser.add_argument("--ruleset", metavar="NAME", help="Built-in ruleset: best66-lite, rockyou-lite, years, minimal")
+    rules_parser.add_argument("-o", "--output", default="mangled_candidates.txt", help="Output wordlist (default: mangled_candidates.txt)")
+    rules_parser.add_argument("--max", type=int, default=0, help="Stop after N candidates (0 = all)")
+    rules_parser.add_argument("--min-len", type=int, default=1)
+    rules_parser.add_argument("--max-len", type=int, default=64)
+    rules_parser.add_argument("--crack", metavar="PDF", help="Test mangled candidates against this PDF")
+    rules_parser.add_argument("--crack-output", metavar="PDF", help="Decrypted output path for --crack")
+    rules_parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+
+    # Deep forensics subcommand (v3.0)
+    for_parser = subparsers.add_parser("forensics", help="Deep PDF forensics: signatures, active content, PDF/A-UA-PAdES-PQC compliance, PII exposure")
+    for_parser.add_argument("file", help="Path to PDF file")
+    for_parser.add_argument("-p", "--password", help="Document password (your own document) for content inspection")
+    for_parser.add_argument("--json", action="store_true", help="Structured JSON report")
+    for_parser.add_argument("--sarif", metavar="FILE", help="Also write a SARIF 2.1.0 report for CI")
+    for_parser.add_argument("-o", "--output", help="Write JSON report to this file")
+
+    # Hashcat bridge subcommand (v3.0)
+    hash_parser = subparsers.add_parser("export-hash", help="Export $pdf$ hash line for hashcat (modes 10400/10500/10600/10700) or John")
+    hash_parser.add_argument("file", help="Path to encrypted PDF")
+    hash_parser.add_argument("-o", "--output", help="Write hash line to file instead of stdout")
+    hash_parser.add_argument("--command", dest="hashcat_wordlist", metavar="WORDLIST",
+                             help="Print a ready hashcat dictionary-attack command using WORDLIST")
 
     # Authorized recovery subcommand
     rec = subparsers.add_parser(
@@ -1342,6 +1606,14 @@ def main():
         cli_smart(args)
     elif args.command == "check-password":
         cli_password_check(args)
+    elif args.command == "pcfg":
+        cli_pcfg(args)
+    elif args.command == "rules":
+        cli_rules(args)
+    elif args.command == "forensics":
+        cli_forensics(args)
+    elif args.command == "export-hash":
+        cli_export_hash(args)
     else:
         parser.print_help()
 

@@ -43,13 +43,18 @@ def test_pattern_registry_has_30plus_groups():
         assert required in PATTERN_NAMES
 
 
-def test_year_range_covers_1400_to_2026():
+def test_year_range_covers_1400_to_dynamic_horizon():
+    # v3.0: YEAR_END is dynamic (current year + 4) so it never goes stale;
+    # the range must still start at 1400 and include 2026 and today.
+    import datetime as _dt
+
     assert YEAR_START == 1400
-    assert YEAR_END == 2026
+    assert YEAR_END >= 2026
     swl = SmartWordlist(SmartProfile(), groups=["date_only"], min_len=1)
     candidates = set(swl.iter_candidates())
     assert "1400" in candidates
     assert "2026" in candidates
+    assert str(_dt.date.today().year) in candidates
 
 
 def test_month_forms_numeric_short_full():

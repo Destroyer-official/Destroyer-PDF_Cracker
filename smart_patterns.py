@@ -1,7 +1,7 @@
 """
 Destroyer PDF Security Suite - Smart Pattern Engine
 Generates 40+ targeted password patterns by default with zero required input.
-Covers: years 1400-2026, months (numeric / short / full), days,
+Covers: years 1400-(current+4), months (numeric / short / full), days,
 names (surname, firstname, nickname, pet, family), special characters,
 number patterns, leetspeak, case variations, and every composite order
 (date+name+sep+number, name+date+number, number+date+name, etc.).
@@ -23,11 +23,15 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequ
 # --------------------------------------------------------------------------- #
 
 YEAR_START = 1400
-YEAR_END = 2026
+# Dynamic horizon (v3.0): never hardcode an end year again — the vendored
+# destroyer.config already used current_year+5. 2030-safe by construction.
+YEAR_END = _dt.date.today().year + 4
 
 SPECIAL_CHARS = "!@#$%^&*()-_=+[]{}|;:,.<>?/~`"
 SEPARATORS = "-_@. "
-NUMBER_SUFFIXES = ("", "1", "12", "123", "1234", "12345", "007", "01", "2024", "2025", "2026")
+NUMBER_SUFFIXES = ("", "1", "12", "123", "1234", "12345", "007", "01") + tuple(
+    str(_y) for _y in range(_dt.date.today().year - 2, YEAR_END + 1)
+)
 
 MONTHS_FULL: Tuple[str, ...] = (
     "january", "february", "march", "april", "may", "june",
@@ -426,7 +430,7 @@ def _grp_company_city(profile: SmartProfile) -> Iterator[str]:
         if not token:
             continue
         yield from _leet_variants(token)
-        for year in _years(2020, 2026):
+        for year in _years(2020, YEAR_END):
             for sep in _separators():
                 yield f"{token}{sep}{year}"
                 yield f"{year}{sep}{token}"
@@ -435,7 +439,7 @@ def _grp_company_city(profile: SmartProfile) -> Iterator[str]:
 def _grp_family_pet(profile: SmartProfile) -> Iterator[str]:
     for token in profile.pet_names + profile.family_names:
         yield from _leet_variants(token)
-        for year in _years(2020, 2026):
+        for year in _years(2020, YEAR_END):
             for sep in _separators():
                 yield f"{token}{sep}{year}"
                 yield f"{year}{sep}{token}"
@@ -543,7 +547,7 @@ PATTERN_GROUPS: List[PatternGroup] = [
     PatternGroup("common", _grp_common, lambda p: 40 * 3, "Common weak passwords"),
     PatternGroup("custom", _grp_custom, lambda p: len(p.custom_tokens) * 6, "User-provided custom tokens"),
     PatternGroup("case_leet", _grp_case_leet, lambda p: max(len(p.all_name_tokens()), 1) * 6, "Case + leet mutations"),
-    PatternGroup("year_only", _grp_year_only, lambda p: 627 * 2, "Years 1400-2026 standalone"),
+    PatternGroup("year_only", _grp_year_only, lambda p: 627 * 2, "Years 1400-(current+4) standalone"),
     PatternGroup("month_only", _grp_month_only, lambda p: 12 * 3 + 12 * 3 + 24, "Months 1-12 / jan-dec / january-december standalone"),
     PatternGroup("day_only", _grp_day_only, lambda p: 31 * 2, "Days 1-31 standalone"),
     PatternGroup("special_only", _grp_special_only, lambda p: len(SPECIAL_CHARS), "Special characters standalone"),

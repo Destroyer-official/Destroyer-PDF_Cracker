@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Standard: ISO 32000-2](https://img.shields.io/badge/Standard-ISO%2032000--2%20(PDF%202.0)-green.svg)](https://www.iso.org/standard/75839.html)
-[![Tests](https://img.shields.io/badge/Tests-60%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-82%20passed-brightgreen.svg)]()
 
 **PDF security auditing · AES-256 hardening · authorized password recovery · smart wordlist generation · strong credential generation**
 
@@ -15,7 +15,7 @@
 
 ## 📖 Overview
 
-Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines seven commands in one CLI:
+Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines eleven commands in one CLI (v3.0 adds trained PCFG generation, hashcat-style mangling rules, deep PDF forensics, a hashcat bridge, and a NIST SP 800-63B-4 strength engine — see `RESEARCH_2027_2030.md` for the research basis and 2027–2030 roadmap):
 
 | Command | Purpose |
 |---|---|
@@ -25,7 +25,11 @@ Destroyer is a production-oriented Python suite for working with password-protec
 | `smart` | Generate a targeted password list from **34 pattern groups / 40+ sub-patterns** (zero required input) — or compose your own exact pattern with `--template` / `--preset` / `--compose` |
 | `wordlist` | Generate a ranked wordlist from a target profile (JSON or CLI fields), optionally crack immediately |
 | `generate` | Create cryptographically strong random passwords or Diceware-style passphrases |
-| `check-password` | Rate any passphrase against dictionary/brute-force resistance (Shannon entropy) |
+| `check-password` | NIST SP 800-63B-4 assessment: guess-number model, whole-password blocklist, offline/HIBP breach checks, 2030 crack-time projections |
+| `pcfg` | Train a probabilistic grammar on any corpus; generate candidates in **probability order** (hashcat `-a 4` ruleset export, `contains=` fragments, knowledge injection, Markov novel candidates) |
+| `rules` | Apply hashcat-style mangling rules (`.rule` files or built-in best66-lite/rockyou-lite/years) to a wordlist |
+| `forensics` | Deep PDF forensics: signature/ByteRange coverage, post-signature updates, active content, PDF/A·UA·PAdES signals, ML-DSA/PQC detection, PII exposure, JSON + SARIF |
+| `export-hash` | Export the `$pdf$` hash line for hashcat GPU attacks (modes 10400/10500/10600/10700) with a ready-to-run command |
 
 A fast Rich-based TUI (`destroyer_tui.py`) wraps every command in an interactive menu, and a Ghostty terminal preset is included for the best rendering experience.
 
@@ -79,6 +83,52 @@ Generates every plausible combination by default — **no input required** — a
 - Presets for the common shapes (`date`, `date-components`, `name-date`, `name-date-special`, `initials`) and an interactive composer (`--compose`, TUI option 9).
 - **Auto-detect** identity hints from the PDF filename and readable metadata (`--auto-detect`): names, PAN/coupon identifiers, dates, emails, phones, companies — all overridable.
 - Flexible date parsing: `14051996`, `19960514`, `14-05-1996`, `1996-05-14`, `14/05/1996`, `14 May 1996`, `May 14, 1996`, `140596`.
+
+### v3.0 engines: PCFG, mangling rules, forensics, hashcat bridge (2027–2030)
+
+Research basis and roadmap: [`RESEARCH_2027_2030.md`](RESEARCH_2027_2030.md)
+(NIST SP 800-63B-4, hashcat 8.x PCFG, KAPG arXiv:2510.23036, PDFex/PAdES
+forgery research, FIPS 204 ML-DSA + NIST IR 8547, DPDP Rules 2025).
+
+```bash
+# Train a PCFG on any corpus; candidates come out most-likely first.
+# --contains mirrors hashcat's grammar-level fragment filter; --knowledge
+# injects profile/trending terms (KAPG-style) without retraining.
+python main.py pcfg corpus.txt --max 100000 --contains 1996 \
+  --knowledge profile_terms.txt -o pcfg_candidates.txt
+
+# Export a hashcat PCFG ruleset (-a 4) trained on your corpus
+python main.py pcfg corpus.txt --export-ruleset ./my-ruleset --max 0 -o /dev/null
+
+# Crack directly with the trained model (native fast R2-R6 validator)
+python main.py pcfg corpus.txt --crack C:\path\to\your.pdf --workers 4
+
+# Novel Markov candidates appended after the PCFG space
+python main.py pcfg corpus.txt --markov 5000 --seed 42 -o novel.txt
+
+# Hashcat-style mangling rules (your .rule file, or built-in sets with
+# dynamically generated years — no hardcoded 2025-2028 anymore)
+python main.py rules bases.txt --ruleset best66-lite -o mangled.txt
+python main.py rules bases.txt -r rules/best66.rule --crack C:\path\to\your.pdf
+
+# Deep forensics: signatures/ByteRange, active content, PDF/A-UA-PAdES-PQC
+# signals, PII exposure, SARIF for CI
+python main.py forensics your.pdf --sarif forensics.sarif -o forensics.json
+
+# GPU path: export the $pdf$ hash (modes 10400/10500/10600/10700) + command
+python main.py export-hash your.pdf --command candidates.txt
+
+# NIST SP 800-63B-4 strength: guess-number model, blocklist, breach checks
+python main.py check-password "correcthorsebatterystaple"
+python main.py check-password "hunter2" --breached-file rockyou.txt --json
+python main.py check-password "Tr7kQ9mZx2Lp9vB4wQ8" --hibp   # k-anonymity, prefix-only
+```
+
+AES-256 R5/R6 files now use a native Algorithm 2.B validator (≈366 tries/s/core
+measured vs ≈264/s via pypdf alone, scaling across workers) — for large spaces
+prefer the hashcat bridge; for targeted spaces, probability-ordered candidates
+win on ordering, not raw rate. Non-Latin-1 / non-ASCII candidates are routed to
+pypdf automatically (no silent misses).
 
 ### Strong credential generation (`generate` / `check-password`)
 - `secrets`-based random passwords (length, symbols, ambiguous-character filtering, batch counts, file output).
@@ -440,6 +490,9 @@ exits cleanly. Empty answers skip optional fields.
 | 7 | Check password | Password to evaluate | Prints length, Shannon entropy and rating. The typed password is echoed by the terminal — use a private window, or pass it via the CLI in scripts. |
 | 8 | List smart patterns | — | Prints all 34 pattern groups with enabled marks; generates **no** file. |
 | 9 | **Pattern composer** | PDF path → auto-detect? → names/surnames → nickname → dates (any format) → **ordered pattern parts** (e.g. `name,dd,_,mm,surname,yyyy,special`) → date formats (only if `{date}` is used) → case variants? → leet? → permute? → **max candidates** → workers | Shows the full token table, expands only your pattern, displays the estimate before generating, warns before an unbound 5M+ run, then cracks. Uses `smart --template` under the hood. |
+| 10 | **PCFG generator** | corpus → knowledge file? → fragments? → export ruleset? → max → PDF? → workers | Trains a PCFG, generates probability-ordered candidates, optionally exports a hashcat -a 4 ruleset, optionally cracks. |
+| 11 | **Deep forensics** | PDF → password (optional) → SARIF? → JSON? | Signature/ByteRange, active-content, PDF/A-UA-PAdES-PQC and PII findings with risk grade. |
+| 12 | **NIST strength check** | password → HIBP online check? | NIST SP 800-63B-4 guess-number report (same as option 7, with opt-in breach lookup). |
 | 0 | Exit | — | Clean exit (`Bye.`). |
 
 Example session (smart crack, bounded — found within the first candidates because
@@ -605,7 +658,13 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 ├── .dockerignore              # Docker build-context exclusions
 ├── CHANGELOG.md               # Release history (Keep a Changelog / SemVer)
 ├── requirements.txt           # Runtime + dev dependencies
-├── tests/                     # 60 tests: security, forge/recovery, smart patterns, composer, auto-detect
+├── pcfg_engine.py             # v3.0: trainable PCFG + Markov, probability-ordered generation, hashcat ruleset export
+├── mangling_engine.py         # v3.0: hashcat .rule interpreter + built-in rulesets (dynamic years)
+├── strength_v2.py             # v3.0: NIST SP 800-63B-4 guess-number assessment, breach checks, 2030 projections
+├── pdf_forensics.py           # v3.0: signatures, ByteRange, active content, PDF/A-UA-PAdES-PQC, PII, SARIF
+├── hashcat_bridge.py          # v3.0: $pdf$ extraction for hashcat modes 10400/10500/10600/10700
+├── RESEARCH_2027_2030.md      # v3.0: deep-research notes + 2027-2030 roadmap with citations
+├── tests/                     # 82 tests (+1 skip): security, forge/recovery, smart, composer, auto-detect, v3 engines
 └── README.md
 ```
 
@@ -647,7 +706,7 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 
 ```bash
 pip install -r requirements.txt   # or: pip install -e ".[dev]"
-pytest                            # 60 tests: auditing/encryption, forge+recovery, smart patterns, composer, auto-detect
+pytest                            # 82 tests: auditing/encryption, forge+recovery, smart patterns, composer, auto-detect, v3 engines
 python main.py --help             # CLI reference
 python destroyer_tui.py           # interactive launcher
 ```

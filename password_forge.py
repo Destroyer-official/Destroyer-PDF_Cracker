@@ -99,9 +99,9 @@ COMMON_SUFFIXES: Tuple[str, ...] = (
     "!",
     "@",
     "#",
-    "2024",
-    "2025",
-    "2026",
+    # v3.0: years appended dynamically (current-2 .. current+4) — no hardcoded
+    # end year, so suffixes stay correct through 2030 without edits.
+    *tuple(str(_y) for _y in range(_dt.date.today().year - 2, _dt.date.today().year + 5)),
     "123!",
     "@123",
 )

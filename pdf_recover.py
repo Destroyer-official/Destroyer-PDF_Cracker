@@ -22,6 +22,7 @@ import logging
 import os
 import struct
 import time
+import unicodedata
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator, List, Optional, Tuple
@@ -239,8 +240,98 @@ class _FastValidator:
         return self.check_user(candidate)
 
 
-def _make_fast_validator(pdf_path: str) -> Optional[_FastValidator]:
-    """Builds a fast validator for R=2/3/4 files; None otherwise (pypdf fallback)."""
+def _aes128_cbc_encrypt(key: bytes, iv: bytes, data: bytes) -> bytes:
+    """AES-CBC encryption without padding (data length is a multiple of 16)."""
+    try:
+        from Crypto.Cipher import AES as _AES
+
+        return _AES.new(key, _AES.MODE_CBC, iv).encrypt(data)
+    except Exception:  # pragma: no cover - cryptography fallback
+        from cryptography.hazmat.primitives.ciphers import Cipher
+        from cryptography.hazmat.primitives.ciphers.algorithms import AES as _AES_CLS
+        from cryptography.hazmat.primitives.ciphers.modes import CBC as _CBC
+
+        encryptor = Cipher(_AES_CLS(key), _CBC(iv)).encryptor()
+        return encryptor.update(data) + encryptor.finalize()
+
+
+def _alg2b_hash(revision: int, password: bytes, salt: bytes, udata: bytes) -> bytes:
+    """ISO 32000-2 Algorithm 2.B (R=6 iterative hash; R=5 is a single SHA-256)."""
+    digest = hashlib.sha256(password + salt + udata).digest()
+    if revision < 6:
+        return digest[:32]
+    count = 0
+    while True:
+        count += 1
+        k1 = (password + digest + udata) * 64
+        encrypted = _aes128_cbc_encrypt(digest[:16], digest[16:32], k1)
+        hash_fn = (hashlib.sha256, hashlib.sha384, hashlib.sha512)[sum(encrypted[:16]) % 3]
+        digest = hash_fn(encrypted).digest()
+        if count >= 64 and encrypted[-1] <= count - 32:
+            break
+    return digest[:32]
+
+
+class _FastAes256Validator:
+    """Fast validator for AES-256 Revision 5/6 (ISO 32000-2 §7.6.4.3).
+
+    Avoids constructing a PdfReader per candidate (the old v2 behaviour):
+    only SHA-256 hashes (+ AES rounds for R=6) are needed to verify a
+    user/owner candidate against /U and /O.  Hits are always confirmed by
+    the caller with pypdf.  Passwords are SASLprep'd/UTF-8 truncated to 127
+    bytes; non-ASCII candidates are routed to pypdf by the callers because
+    stringprep edge cases cannot be reproduced exactly here (correctness
+    over speed — no silent misses, the v2 R<=4 unicode bug class).
+    """
+
+    def __init__(self, user_entry: bytes, owner_entry: bytes, revision: int):
+        self._u = user_entry
+        self._o = owner_entry
+        self._r = revision
+
+    @staticmethod
+    def _encode(candidate: str) -> bytes:
+        normalized = unicodedata.normalize("NFKC", candidate)
+        return normalized.encode("utf-8")[:127]
+
+    def check_user(self, candidate: str) -> bool:
+        try:
+            password = self._encode(candidate)
+        except Exception:
+            return False
+        if len(self._u) < 48:
+            return False
+        return _alg2b_hash(self._r, password, self._u[32:40], b"") == self._u[:32]
+
+    def check_owner(self, candidate: str) -> bool:
+        try:
+            password = self._encode(candidate)
+        except Exception:
+            return False
+        if len(self._o) < 48 or len(self._u) < 48:
+            return False
+        return _alg2b_hash(self._r, password, self._o[32:40], self._u) == self._o[:32]
+
+    def check(self, candidate: str) -> bool:
+        return self.check_user(candidate)
+
+
+def _validator_needs_pypdf(candidate: str, validator) -> bool:
+    """True when the fast path cannot faithfully test this candidate."""
+    if validator is None:
+        return True
+    if isinstance(validator, _FastValidator):
+        try:
+            candidate.encode("latin-1")
+            return False
+        except (UnicodeEncodeError, AttributeError):
+            return True
+    # AES-256 validator: ASCII is exact; anything else goes to pypdf (SASLprep).
+    return any(ord(ch) > 127 for ch in candidate)
+
+
+def _make_fast_validator(pdf_path: str):
+    """Builds a fast validator for R=2/3/4 and AES-256 R=5/6 files."""
     if pypdf is None:
         return None
     try:
@@ -252,6 +343,12 @@ def _make_fast_validator(pdf_path: str) -> Optional[_FastValidator]:
             return None
         encrypt = encrypt.get_object()
         revision = int(encrypt.get("/R", 0) or 0)
+        if revision in (5, 6):
+            return _FastAes256Validator(
+                user_entry=_entry_bytes(encrypt["/U"]),
+                owner_entry=_entry_bytes(encrypt["/O"]),
+                revision=revision,
+            )
         if revision not in (2, 3, 4):
             return None
         version = int(encrypt.get("/V", 0) or 0)
@@ -292,12 +389,22 @@ def _test_chunk(task) -> Optional[str]:
     check_owner = bool(task[2]) if len(task) > 2 else False
     validator = _make_fast_validator(pdf_path)
     if validator is not None:
+        reader = None
         for candidate in candidates:
             try:
+                if _validator_needs_pypdf(candidate, validator):
+                    # Non-Latin-1 (R<=4) / non-ASCII (R5/R6): fast path would
+                    # silently miss; fall back to pypdf for this candidate.
+                    if reader is None:
+                        reader = pypdf.PdfReader(pdf_path)
+                    if reader.decrypt(candidate):
+                        return candidate
+                    continue
                 if validator.check_user(candidate) or (
                     check_owner and validator.check_owner(candidate)
                 ):
-                    reader = pypdf.PdfReader(pdf_path)
+                    if reader is None:
+                        reader = pypdf.PdfReader(pdf_path)
                     if reader.decrypt(candidate):
                         return candidate
             except Exception:
@@ -472,7 +579,11 @@ class RecoveryEngine:
             tested += 1
             since_report += 1
             try:
-                if validator is not None:
+                if validator is not None and _validator_needs_pypdf(candidate, validator):
+                    if reader is None:
+                        reader = pypdf.PdfReader(self.pdf_path)
+                    ok = bool(reader.decrypt(candidate))
+                elif validator is not None:
                     ok = validator.check_user(candidate) or (
                         self.check_owner and validator.check_owner(candidate)
                     )

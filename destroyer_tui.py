@@ -56,6 +56,9 @@ def _menu(console):
         ("7", "🔑 Check password strength", "check-password <pw>"),
         ("8", "📋 List smart pattern groups", "smart --list-patterns"),
         ("9", "🧩 Pattern composer (choose tokens/order)", "smart --template \"...\""),
+        ("10", "🌳 PCFG generator (trained, probability-ordered)", "pcfg <corpus> [--crack <pdf>]"),
+        ("11", "🕵️ Deep PDF forensics (signatures/compliance)", "forensics <pdf>"),
+        ("12", "⚖️ NIST strength check (2025 rules)", "check-password <pw>"),
         ("0", "Exit", ""),
     ]
     for num, action, cli in rows:
@@ -344,7 +347,51 @@ def action_encrypt(console):
 def action_check(console):
     pw = _ask("Password to evaluate")
     if pw:
-        _run(["check-password", pw])
+        argv = ["check-password", pw]
+        if Confirm.ask("Online Have I Been Pwned k-anonymity check? (network; only a hash prefix is sent)", default=False):
+            argv.append("--hibp")
+        _run(argv)
+
+
+def action_pcfg(console):
+    """Train a PCFG on a corpus and crack with probability-ordered guesses."""
+    corpus = _ask("Training corpus path (one password per line)")
+    if not corpus:
+        return
+    argv = ["pcfg", corpus]
+    knowledge = _ask("Knowledge/profile terms file (empty=skip)")
+    if knowledge:
+        argv += ["--knowledge", knowledge]
+    contains = _ask("Required fragment(s), comma-separated (empty=skip)")
+    for fragment in [item.strip() for item in contains.split(",") if item.strip()]:
+        argv += ["--contains", fragment]
+    if Confirm.ask("Export a hashcat -a 4 PCFG ruleset directory?", default=False):
+        argv += ["--export-ruleset", _ask("Ruleset directory", "pcfg_ruleset")]
+    max_candidates = IntPrompt.ask("Max candidates (0 = exhaust model space)", default=0)
+    if max_candidates:
+        argv += ["--max", str(max_candidates)]
+    pdf = _ask("Encrypted PDF to test against (empty=generate only)")
+    if pdf:
+        argv += ["--crack", pdf]
+        workers = IntPrompt.ask("Workers (0 = CPU count)", default=0)
+        if workers:
+            argv += ["--workers", str(workers)]
+    _run(argv)
+
+
+def action_forensics(console):
+    pdf = _ask("PDF path to analyse deeply")
+    if not pdf:
+        return
+    argv = ["forensics", pdf]
+    password = _ask("Document password for your own document (empty=locked scan)")
+    if password:
+        argv += ["-p", password]
+    if Confirm.ask("Write a SARIF report for CI?", default=False):
+        argv += ["--sarif", _ask("SARIF output path", "forensics.sarif")]
+    if Confirm.ask("Write a JSON report?", default=False):
+        argv += ["-o", _ask("JSON output path", "forensics.json")]
+    _run(argv)
 
 
 def main():
@@ -366,6 +413,9 @@ def main():
         "7": action_check,
         "8": lambda c: _run(["smart", "--list-patterns", "-q"]),
         "9": action_pattern,
+        "10": action_pcfg,
+        "11": action_forensics,
+        "12": action_check,
     }
     while True:
         _menu(console)

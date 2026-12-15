@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "destroyer-pdf"
-version = "2.1.0"
+version = "3.0.0"
 description = "Destroyer PDF Security Suite — audit, AES-256 hardening, authorized password recovery, smart wordlists and fast TUI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,11 @@ py-modules = [
     "smart_patterns",
     "pattern_builder",
     "auto_detect",
+    "pcfg_engine",
+    "mangling_engine",
+    "strength_v2",
+    "pdf_forensics",
+    "hashcat_bridge",
     "destroyer_tui",
     "pdf_cracker",
 ]

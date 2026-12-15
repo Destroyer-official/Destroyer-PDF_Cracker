@@ -47,9 +47,11 @@ from smart_patterns import SmartProfile
 
 DEFAULT_SEPARATORS: Tuple[str, ...] = ("", "_", "-", ".", "@")
 DEFAULT_SPECIALS: Tuple[str, ...] = tuple("!@#$%^&*()_-+=?.")
+import datetime as _dt  # noqa: E402  (v3.0: dynamic year horizon)
+
 DEFAULT_NUMBERS: Tuple[str, ...] = (
     "", "1", "12", "123", "1234", "12345", "123456", "007", "01",
-    "2024", "2025", "2026",
+    *tuple(str(_y) for _y in range(_dt.date.today().year - 2, _dt.date.today().year + 5)),
 )
 
 MONTHS_SHORT: Tuple[str, ...] = (

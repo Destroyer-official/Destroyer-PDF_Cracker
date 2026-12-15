@@ -135,7 +135,10 @@ class PDFSecurityAuditor:
         report.encryption_version = int(v) if v is not None else None
         report.security_revision = int(r) if r is not None else None
         report.key_length_bits = int(length) if length is not None else None
-        report.encrypt_metadata = bool(encrypt_meta)
+        # pypdf BooleanObject(False) is truthy via bool(); read .value (v3.0 fix,
+        # mirrors pdf_recover._pdf_bool — previously /EncryptMetadata=false graded wrong).
+        _em_inner = getattr(encrypt_meta, "value", encrypt_meta)
+        report.encrypt_metadata = bool(_em_inner) if not isinstance(_em_inner, str) else _em_inner.lower() in ("true", "1")
 
         # Determine algorithm based on ISO 32000 standard handlers
         if v == 1 and r == 2:

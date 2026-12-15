@@ -3,6 +3,28 @@
 All notable changes to the Destroyer PDF Security Suite are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] — 2026-12-15
+
+### Added
+- **Deep research & 2027–2030 roadmap** (`RESEARCH_2027_2030.md`): NIST SP 800-63B-4 (2025), hashcat 8.x PCFG attack, KAPG knowledge-augmented guessing (arXiv:2510.23036), PagPassGPT/SOPG/PassBitNet, semantically-enhanced PCFG (IEEE TDSC 2025), PDFex & signature-forgery research, ISO 32000-2/PDF-A/PDF-UA/PAdES, FIPS 204 ML-DSA + NIST IR 8547 PQC transition, DPDP Act/Rules 2025 — with a year-by-year implementation roadmap to 2030.
+- **PCFG engine** (`pcfg_engine.py`, `destroyer-pdf pcfg`): train structure+terminal probabilities from any corpus (optionally weighted), generate in descending probability order (best-first heap), `contains=` fragment filtering, KAPG-style knowledge/profile-term injection, second-order Markov novel candidates, and **hashcat `-a 4` ruleset export** (`export_hashcat_ruleset`). Optional `--crack` streams into the recovery engine (verified: AES-256 R6 test PDF recovered in 17 attempts).
+- **Mangling-rule engine** (`mangling_engine.py`, `destroyer-pdf rules`): hashcat `.rule` interpreter (`: l u t c C r d f [ ] { } k K q $ ^ s S @ D T x p i o`), built-in `best66-lite` / `rockyou-lite` / `years` / `minimal` rulesets with dynamically generated years, strict parse errors.
+- **NIST strength v2** (`strength_v2.py`, upgraded `check-password`): zxcvbn-style guess-number DP segmentation (dictionary/date/sequence/spatial/repeat/bruteforce), whole-password blocklist (SP 800-63B-4 §3.1.1.2), 15-char NIST verdict, offline breached-corpus check (`--breached-file`), Have I Been Pwned k-anonymity (`--hibp`, suffix matched locally), attack-scenario crack times with **2027/2030 hardware-growth projections**, `--json`.
+- **PDF forensics** (`pdf_forensics.py`, `destroyer-pdf forensics`): signature inventory with ByteRange-vs-filesize coverage, post-signature incremental updates, DocMDP/DSS-LTV signals, deep active-content walk (nested actions, XFA, RichMedia, Launch, embedded files), PDF/A (pdfaid/OutputIntent), PDF/UA (StructTreeRoot/Lang) signals, **ML-DSA/SLH-DSA OID detection** with classical-only transition findings, PAN/Aadhaar/email/phone PII exposure (DPDP), risk score/grade, JSON + **SARIF 2.1.0** export.
+- **Hashcat bridge** (`hashcat_bridge.py`, `destroyer-pdf export-hash`): `$pdf$` extraction for modes 10400 (R2) / 10500 (R3·R4) / 10600 (R5) / 10700 (R6) per pdf2john field layout, `/P` signed-32 conversion, command construction (dictionary/hybrid/PCFG/mask), tool detection.
+- **Fast AES-256 R5/R6 validator** (`pdf_recover.py`): native ISO 32000-2 Algorithm 2.B user/owner checks without a PdfReader per candidate (hits still pypdf-confirmed); measured ≈366/s/core vs ≈264/s pypdf-only on the test machine, scaling with workers; GPU path available via the bridge.
+- TUI options **10** (PCFG wizard), **11** (forensics wizard), **12** (NIST check with opt-in HIBP); `destroyer-pdf --version`.
+
+### Fixed
+- **Auditor `/EncryptMetadata` bug**: `bool(BooleanObject(False))` is truthy in pypdf, so metadata-leak grading was wrong — now reads `.value` (mirrors `pdf_recover._pdf_bool`).
+- **Non-Latin-1 silent miss**: R≤4 fast path returned `False` for non-Latin-1 candidates with no pypdf fallback; such candidates (and non-ASCII on R5/R6, SASLprep caveats) now route to pypdf.
+- **Dockerfile** COPY list was missing 7 modules (v2.1 composer + v3 engines) — in-container `smart --template`/`pcfg` crashed with ImportError; fixed.
+- **Hardcoded 2026 time bombs**: `YEAR_END`, suffix lists and pattern-builder numbers now compute dynamically (current year +4) in `smart_patterns.py`, `password_forge.py`, `pattern_builder.py`, and the mangling exporters' dynamic rules.
+
+### Changed
+- `check-password` output is now the NIST guess-number report (Shannon retained as a legacy field); `--json` added.
+- Tests: 60 → **82 passed, 1 skipped** (22 new tests for PCFG, mangling, strength, forensics, bridge, R6 validator, dynamic years, auditor fix). Legacy `test_year_range_covers_1400_to_2026` updated to the dynamic-horizon contract.
+
 ## [2.1.0] — 2026-12-15
 
 ### Added
