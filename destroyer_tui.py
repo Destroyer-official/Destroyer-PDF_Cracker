@@ -55,6 +55,7 @@ def _menu(console):
         ("6", "🔒 Encrypt / harden PDF (AES-256)", "encrypt -i in.pdf -o out.pdf"),
         ("7", "🔑 Check password strength", "check-password <pw>"),
         ("8", "📋 List smart pattern groups", "smart --list-patterns"),
+        ("9", "🧩 Pattern composer (choose tokens/order)", "smart --template \"...\""),
         ("0", "Exit", ""),
     ]
     for num, action, cli in rows:
@@ -62,26 +63,214 @@ def _menu(console):
     console.print(table)
 
 
+def _show_detection(console, detection):
+    """Display auto-detected hints (filename + readable metadata)."""
+    table = Table(title="🔎 Auto-detected hints", border_style="magenta")
+    table.add_column("Field", style="bold white")
+    table.add_column("Value", style="bold yellow")
+    for label, value in detection.summary_rows():
+        table.add_row(label, value)
+    console.print(table)
+    for note in detection.notes:
+        console.print(f"[dim]• {note}[/dim]")
+
+
+def _detect(console, pdf):
+    """Run auto-detection, reporting failures without aborting the action."""
+    try:
+        from auto_detect import detect_from_path
+
+        detection = detect_from_path(pdf)
+    except Exception as error:  # pragma: no cover - defensive
+        console.print(f"[yellow]Auto-detect skipped: {error}[/yellow]")
+        return None
+    _show_detection(console, detection)
+    return detection
+
+
 def action_smart(console):
     pdf = _ask("Encrypted PDF path (your own document)")
     if not pdf:
         return
+
+    detection = None
+    if Confirm.ask("Auto-detect identity hints from the filename/metadata?", default=True):
+        detection = _detect(console, pdf)
+
+    def default_for(attribute, first=False):
+        if detection is None or not attribute:
+            return ""
+        values = getattr(detection, attribute, None) or []
+        if not isinstance(values, list):
+            return str(values)
+        if first:
+            values = values[:1]
+        return ", ".join(
+            value.isoformat() if hasattr(value, "isoformat") else str(value)
+            for value in values
+        )
+
     argv = ["smart", "--crack", pdf]
-    for flag, label in (
-        ("--name", "First name"), ("--surname", "Surname"), ("--nick", "Nickname"),
-        ("--dob", "DOB (DDMMYYYY or YYYY-MM-DD)"), ("--phone", "Phone"),
-        ("--email", "Email"), ("--company", "Company"), ("--city", "City"),
+    for flag, label, attribute, first in (
+        ("--name", "First name(s), comma-separated", "names", False),
+        ("--surname", "Surname(s), comma-separated", "surnames", False),
+        ("--nick", "Nickname(s), comma-separated", "", False),
+        ("--dob", "DOB (any format, empty=skip)", "parsed_dates", True),
+        ("--phone", "Phone", "phones", False),
+        ("--email", "Email", "emails", False),
+        ("--company", "Company", "companies", True),
+        ("--city", "City", "", False),
     ):
-        value = _ask(label)
+        value = _ask(label, default_for(attribute, first))
         if value:
             argv += [flag, value]
     pet = _ask("Pet name (repeatable, comma-sep, empty=skip)")
     for name in [p.strip() for p in pet.split(",") if p.strip()]:
         argv += ["--pet", name]
+
+    # Feed remaining detected tokens (identifiers, extra words) into the engine.
+    if detection is not None:
+        for token in list(detection.tokens) + list(detection.identifiers):
+            argv += ["--custom", token]
+
     max_candidates = IntPrompt.ask("Max candidates (0 = all patterns)", default=0)
     if max_candidates:
         argv += ["--max", str(max_candidates)]
     workers = IntPrompt.ask("Workers (0 = CPU count)", default=0)
+    if workers:
+        argv += ["--workers", str(workers)]
+    _run(argv)
+
+
+def action_pattern(console):
+    """Interactive pattern composer: tokens, order, separators, date formats."""
+    from password_forge import DEFAULT_DATE_FORMATS
+    from pattern_builder import (
+        PatternOptions,
+        TOKEN_SPECS,
+        estimate_templates,
+        parse_dates,
+        parts_to_template,
+    )
+    from smart_patterns import SmartProfile
+
+    pdf = _ask("Encrypted PDF path (your own document)")
+    if not pdf:
+        return
+
+    detection = None
+    if Confirm.ask("Auto-detect identity hints from the filename/metadata?", default=True):
+        detection = _detect(console, pdf)
+
+    def default_for(attribute):
+        if detection is None:
+            return ""
+        values = getattr(detection, attribute, None) or []
+        return ", ".join(values) if isinstance(values, list) else str(values)
+
+    names = _ask("First name(s), comma-separated", default_for("names"))
+    surnames = _ask("Surname(s), comma-separated", default_for("surnames"))
+    nicknames = _ask("Nickname(s), comma-separated")
+    dates_raw = _ask(
+        "Date(s), any format, comma-separated (empty=skip)",
+        ", ".join(day.isoformat() for day in detection.parsed_dates) if detection else "",
+    )
+
+    table = Table(title="🧩 Pattern tokens", border_style="magenta")
+    table.add_column("Token", style="bold cyan")
+    table.add_column("Meaning")
+    for spec in TOKEN_SPECS:
+        table.add_row("{" + spec.name + "}", spec.description)
+    console.print(table)
+    console.print(
+        "[dim]Modifiers: |upper |lower |cap |title |leet |cases |rev |nospace. "
+        "Literal separators are just text (e.g. _ or -).[/dim]"
+    )
+
+    if names and surnames and dates_raw:
+        suggested = "name,dd,_,mm,surname,yyyy,special"
+    elif names and dates_raw:
+        suggested = "name,dd,mm,yyyy"
+    elif dates_raw:
+        suggested = "dd,mm,yyyy"
+    else:
+        suggested = "name,surname,special"
+    parts = _ask(
+        "Pattern parts in order, comma-separated (e.g. name,dd,_,mm,surname,yyyy,special)",
+        suggested,
+    )
+    if not parts:
+        console.print("[red]No pattern parts supplied — aborted.[/red]")
+        return
+    try:
+        template = parts_to_template(parts.split(","))
+    except Exception as error:
+        console.print(f"[red]{error}[/red]")
+        return
+
+    formats = ""
+    if "{date" in template:
+        formats = _ask(
+            "Date formats for {date} (comma-separated)",
+            "ddmmyyyy,dd-mm-yyyy,yyyymmdd",
+        )
+
+    case_variants = Confirm.ask("Add lower/UPPER/Cap case variants?", default=False)
+    leet = Confirm.ask("Add leet-speak variants (a->4, e->3, ...)?", default=False)
+    permute = Confirm.ask("Permute the part order (all combinations)?", default=False)
+
+    date_values = [value.strip() for value in dates_raw.split(",") if value.strip()]
+    try:
+        dates = parse_dates(date_values, "auto")
+        options = PatternOptions(
+            date_formats=[fmt.strip() for fmt in formats.split(",") if fmt.strip()]
+            or list(DEFAULT_DATE_FORMATS),
+            case_variants=case_variants,
+            leet=leet,
+            permute=permute,
+        )
+        profile = SmartProfile(
+            names=[value.strip() for value in names.split(",") if value.strip()],
+            surnames=[value.strip() for value in surnames.split(",") if value.strip()],
+            nicknames=[value.strip() for value in nicknames.split(",") if value.strip()],
+        )
+        estimate = estimate_templates([template], profile, dates, options)
+    except Exception as error:
+        console.print(f"[red]{error}[/red]")
+        return
+
+    console.print(
+        f"\n[bold]Template:[/bold] [cyan]{template}[/cyan]\n"
+        f"[bold]Estimated candidates:[/bold] [yellow]{estimate:,}[/yellow]"
+    )
+    max_candidates = IntPrompt.ask("Max candidates (0 = all)", default=0)
+    if max_candidates <= 0 and estimate > 5_000_000:
+        if not Confirm.ask(
+            f"{estimate:,} candidates is very large — continue without a bound?",
+            default=False,
+        ):
+            return
+    workers = IntPrompt.ask("Workers (0 = CPU count)", default=0)
+
+    argv = ["smart", "--crack", pdf, "--template", template]
+    if names:
+        argv += ["--name", names]
+    if surnames:
+        argv += ["--surname", surnames]
+    if nicknames:
+        argv += ["--nick", nicknames]
+    for value in dates:
+        argv += ["--date", value.isoformat()]
+    if formats:
+        argv += ["--date-format", formats]
+    if case_variants:
+        argv.append("--case-variants")
+    if leet:
+        argv.append("--leet")
+    if permute:
+        argv.append("--permute")
+    if max_candidates:
+        argv += ["--max", str(max_candidates)]
     if workers:
         argv += ["--workers", str(workers)]
     _run(argv)
@@ -176,6 +365,7 @@ def main():
         "4": action_generate, "5": action_audit, "6": action_encrypt,
         "7": action_check,
         "8": lambda c: _run(["smart", "--list-patterns", "-q"]),
+        "9": action_pattern,
     }
     while True:
         _menu(console)

@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Standard: ISO 32000-2](https://img.shields.io/badge/Standard-ISO%2032000--2%20(PDF%202.0)-green.svg)](https://www.iso.org/standard/75839.html)
-[![Tests](https://img.shields.io/badge/Tests-31%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-60%20passed-brightgreen.svg)]()
 
 **PDF security auditing · AES-256 hardening · authorized password recovery · smart wordlist generation · strong credential generation**
 
@@ -15,14 +15,14 @@
 
 ## 📖 Overview
 
-Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines five tools in one CLI:
+Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines seven commands in one CLI:
 
 | Command | Purpose |
 |---|---|
 | `audit` | Inspect encryption strength, permissions, metadata leakage and active-content (PDFex/CVE) risks |
 | `encrypt` | Re-encrypt documents with modern AES-256 (Revision 6) and granular permission flags |
 | `recover` | Recover a forgotten password for a document you own — parallel, checkpointed, auto-decrypting |
-| `smart` | Generate a targeted password list from **34 pattern groups / 40+ sub-patterns** (zero required input) |
+| `smart` | Generate a targeted password list from **34 pattern groups / 40+ sub-patterns** (zero required input) — or compose your own exact pattern with `--template` / `--preset` / `--compose` |
 | `wordlist` | Generate a ranked wordlist from a target profile (JSON or CLI fields), optionally crack immediately |
 | `generate` | Create cryptographically strong random passwords or Diceware-style passphrases |
 | `check-password` | Rate any passphrase against dictionary/brute-force resistance (Shannon entropy) |
@@ -71,6 +71,14 @@ Generates every plausible combination by default — **no input required** — a
 - Case + leet variants of every token; composites in **every order** (`date+name+number` and all permutations) with separators `- _ @ .`, space, or none.
 - Full-date layouts: `14051996`, `14-05-1996`, `14/05/1996`, `14 May 1996`, `1996-05-14`, short forms…
 - `--pattern` (keep only) / `--no-pattern` (drop), `--list-patterns`, length shaping, `--max N` bound, deduped streaming output (~340k–450k words/s).
+
+### Pattern composer (`pattern_builder.py` / `auto_detect.py`)
+- **User-defined patterns** with explicit token order, literal separators and per-token modifiers: `{name}{dd}_{mm}{surname}{yyyy}{special}`.
+- 29 tokens: identity (`name`, `surname`, `nick`, `pet`, `child`, `company`, `city`, `email`, `phone`, `custom`, `id`, initials), date components (`d`, `dd`, `m`, `mm`, `mon`, `month`, `yyyy`, `yy`, whole `date`), and composition slots (`sep`, `special`, `num`, `n`, `pin`, `pin6`).
+- Modifiers (`|upper`, `|lower`, `|cap`, `|title`, `|leet`, `|cases`, `|rev`, `|nospace`, …), `--permute` for every part order, `--case-variants`, `--leet`.
+- Presets for the common shapes (`date`, `date-components`, `name-date`, `name-date-special`, `initials`) and an interactive composer (`--compose`, TUI option 9).
+- **Auto-detect** identity hints from the PDF filename and readable metadata (`--auto-detect`): names, PAN/coupon identifiers, dates, emails, phones, companies — all overridable.
+- Flexible date parsing: `14051996`, `19960514`, `14-05-1996`, `1996-05-14`, `14/05/1996`, `14 May 1996`, `May 14, 1996`, `140596`.
 
 ### Strong credential generation (`generate` / `check-password`)
 - `secrets`-based random passwords (length, symbols, ambiguous-character filtering, batch counts, file output).
@@ -198,6 +206,136 @@ Identity fields (`--name`, `--surname`, `--nick`, `--dob`, `--phone`, `--email`,
 `--company`, `--city`, `--pet`, `--child`, `--custom`) enrich generation; `--dob`
 digits/components are injected as tokens automatically.
 
+### Pattern composer — choose the exact shape
+
+`--template` switches `smart` from "generate every group" to "expand exactly what
+I describe". Literal text is copied as-is; every `{token}` becomes a pool and the
+template is expanded as a cartesian product, streamed and de-duplicated.
+
+```bash
+# Only the date, in exactly one layout
+python main.py smart --template "{dd}{mm}{yyyy}" --date 14051996 -o date.txt
+
+# Name + day + '_' + month + surname + year + one special character
+python main.py smart \
+  --template "{name}{dd}_{mm}{surname}{yyyy}{special}" \
+  --name alex --surname mercer --date 14051996 \
+  --max 5000 --crack "C:\path\to\your\ePAN.pdf"
+
+# Whole date in the layouts you choose (default: the 8 common layouts)
+python main.py smart --template "{date}" --date 14051996 \
+  --date-format ddmmyyyy,dd-mm-yyyy,yyyymmdd
+
+# Short name-date preset, then every part order and case variant
+python main.py smart --preset name-date --name alex --date 14051996 \
+  --permute --case-variants -o candidates.txt
+
+# Auto-detect identity hints from the document, then compose
+python main.py smart --auto-detect "C:\path\to\your\ePAN.pdf" \
+  --template "{name}{surname}{date}" -o auto.txt
+
+# Interactive composer (asks for fields, tokens, order, separators, variants)
+python main.py smart --compose
+
+# List every token, modifier and preset
+python main.py smart --list-tokens
+```
+
+Multiple patterns are supported (`--template` repeatable or `--template-file`
+with one template per line), and they share the same output file. When
+`--template` / `--preset` / `--compose` is present, the 34 default groups are not
+used; `--pattern` / `--no-pattern` apply to group mode only.
+
+#### Tokens
+
+Identity tokens (`--name`, `--surname`, … accept comma-separated lists):
+
+| Token | Expands to |
+|---|---|
+| `{name}` | first name(s) |
+| `{surname}` | surname / family name |
+| `{nick}` | nickname / alias |
+| `{pet}` | pet name(s) |
+| `{child}` | child / family name(s) |
+| `{company}` | company / organisation |
+| `{city}` | city / location |
+| `{email}` | email address and its local part |
+| `{phone}` | phone number plus last 4 / 7 / 10 digits |
+| `{custom}` | `--custom` values and auto-detected tokens |
+| `{id}` | detected identifiers (PAN, coupon, application IDs) |
+| `{initial}` / `{ninitial}` / `{sinitial}` | first letter(s) of names / surname |
+
+Date tokens (need `--date` or `--dob`; every common input format is accepted):
+
+| Token | Example for 14 May 1996 |
+|---|---|
+| `{d}` / `{dd}` | `18` / `18` |
+| `{m}` / `{mm}` | `6` / `06` |
+| `{mon}` | `jun`, `Jun`, `JUN` |
+| `{month}` | `june`, `June`, `JUNE` |
+| `{yyyy}` / `{yy}` | `1985` / `85` |
+| `{date}` | every `--date-format` layout (default 8) |
+| `{date:ddmmyyyy}` | `14051996` (comma-separate several formats) |
+
+Composition slots:
+
+| Token | Expands to |
+|---|---|
+| `{sep}` | no separator, `_`, `-`, `.`, `@` (configure with `--separators`) |
+| `{special}` | `! @ # $ % ^ & * ( ) _ - + = ? .` (configure with `--specials`) |
+| `{num}` | no suffix, `1`, `12`, `123`, `1234`, `12345`, `123456`, `007`, `01`, `2024`–`2026` |
+| `{n}` | numbers from `--number-range` (default `0:9999`); `{n:4}` zero-pads |
+| `{pin}` / `{pin6}` | `0000`–`9999` / `000000`–`999999` |
+
+Aliases: `first`, `fname` → `name`; `last`, `lastname`, `family` → `surname`;
+`dob`, `birthdate`, `fulldate` → `date`; `year` → `yyyy`; `yr` → `yy`;
+`day` → `dd`; `monthnum`, `mn` → `mm`; `separator` → `sep`; `symbol`, `sym` →
+`special`; `number`, `suffix` → `num`; `range`, `digits` → `n`; `pan`,
+`identifier` → `id`.
+
+#### Modifiers
+
+Append `|modifier` to any token; chain them left-to-right:
+
+| Modifier | Effect |
+|---|---|
+| `\|upper` / `\|lower` | `ALEX` / `alex` |
+| `\|cap` / `\|title` | `Alex` / `Alex` |
+| `\|swap` | `aLex` |
+| `\|leet` | leet-speak variants (`413x`, `4l3x`, …) |
+| `\|cases` | every case variant for that token |
+| `\|rev` | reversed value |
+| `\|first` / `\|last` | first / last character (initials) |
+| `\|nospace` / `\|trim` / `\|underscore` | remove spaces / trim / spaces→`_` |
+
+Examples: `{name|upper}{surname|upper}{dd}{mm}` → `ALEXMERCER1405`;
+`{name|leet}` → `alex`, `413x`, `4l3x`, …
+
+#### Presets
+
+| Preset | Shapes included |
+|---|---|
+| `date` | `{date}` in every selected layout |
+| `date-components` | `DDMMYYYY`, `DMYYYY`, `YYYYMMDD`, `DDMMYY`, separated variants, `mon`/`month` forms |
+| `name-date` | name + date, date + name, name + surname + date, date + name + surname |
+| `name-date-special` | the above with a trailing special character and component date |
+| `initials` | initial + surname + date, optional special |
+
+#### Rules and guarantees
+
+- Dates may be repeated: `--date 14051996 --date 14/05/1996`; `--date-order auto|dmy|mdy|ymd`
+  resolves ambiguous input (`05/14/1996` works; `--date-order mdy` forces it).
+- `--separators` / `--specials` / `--numbers` replace the defaults; `--number-range`
+  accepts `START:END[:WIDTH]`. The empty separator/suffix is always included.
+- Escaped braces (`{{` and `}}`) emit literal braces.
+- A token with no value is a hard, explicit error (`no pet name was supplied (use --pet)`);
+  unknown tokens and malformed templates fail before any file is written.
+- Generation is streaming and de-duplicated; `--max N` bounds it, `--min-len`/`--max-len`
+  shape it, and `--inspect N` previews the head of the list.
+- `--auto-detect` reads the filename and readable metadata. If the PDF is encrypted, only
+  the filename is used and a note says so; detected names/surnames are heuristic — override
+  them with `--name` / `--surname` when wrong.
+
 ### Targeted wordlist from a profile
 
 ```bash
@@ -278,9 +416,11 @@ On launch it prints a banner and the action menu:
 │ 6    │ 🔒 Encrypt / harden PDF (AES-256)   │ encrypt -i in.pdf -o out.pdf   │
 │ 7    │ 🔑 Check password strength          │ check-password <pw>            │
 │ 8    │ 📋 List smart pattern groups        │ smart --list-patterns          │
+│ 9    │ 🧩 Pattern composer (choose         │ smart --template "..."         │
+│      │ tokens/order)                       │                                │
 │ 0    │ Exit                                │                                │
 └──────┴─────────────────────────────────────┴────────────────────────────────┘
-Choose [1/2/3/4/5/6/7/8/0] (0):
+Choose [1/2/3/4/5/6/7/8/9/0] (0):
 ```
 
 Behavior notes: an invalid choice simply re-prompts (the TUI never crashes on
@@ -291,7 +431,7 @@ exits cleanly. Empty answers skip optional fields.
 
 | # | Action | Prompts (in order) | Notes |
 |---|---|---|---|
-| 1 | Smart wordlist + crack | PDF path → first name → surname → nickname → DOB (`DDMMYYYY`/`YYYY-MM-DD`) → phone → email → company → city → pet names (comma-separated) → **max candidates** → workers | Generates `smart_passwords.txt` in the cwd, then cracks with the fast engine; writes `<pdf>_unlocked.pdf` beside the PDF on success. **Set a max** (e.g. `500000`) when identity fields are filled in — all-patterns generation with a full profile is astronomically large unbound. `0` = all patterns. |
+| 1 | Smart wordlist + crack | PDF path → **auto-detect?** (`Y`/`n`, default `Y`) → first name → surname → nickname → DOB (`DDMMYYYY`/`YYYY-MM-DD`) → phone → email → company → city → pet names (comma-separated) → **max candidates** → workers | Auto-detect fills names/surnames and adds detected identifiers/tokens; every field is editable. Generates `smart_passwords.txt` in the cwd, then cracks with the fast engine; writes `<pdf>_unlocked.pdf` beside the PDF on success. **Set a max** (e.g. `500000`) when identity fields are filled in — all-patterns generation with a full profile is astronomically large unbound. `0` = all patterns. |
 | 2 | Recover — auto | PDF path → name (optional) → DOB `YYYY-MM-DD` (optional) | Runs `recover --auto`; checkpoint/resume and decrypted-output behavior are identical to the CLI. |
 | 3 | Targeted wordlist | Profile JSON (default `profiles/target_example.json`) → output path (default `passwords.txt`) | Prints the first 20 candidates afterwards. ⚠ The default output **overwrites** `./passwords.txt` — type a different path to keep the shipped seed list. |
 | 4 | Generate password | Length (default 20) → count (default 1) → “Passphrase instead?” | Delegates to `generate` with a full entropy table. |
@@ -299,18 +439,21 @@ exits cleanly. Empty answers skip optional fields.
 | 6 | Encrypt PDF | Input PDF → output PDF (default `hardened.pdf`) → password (masked on a real terminal) → confirm → “Restrict printing and copying?” | Empty/mismatched passwords abort back to the menu. When stdin is piped, the password prompt falls back to plain text (see troubleshooting). |
 | 7 | Check password | Password to evaluate | Prints length, Shannon entropy and rating. The typed password is echoed by the terminal — use a private window, or pass it via the CLI in scripts. |
 | 8 | List smart patterns | — | Prints all 34 pattern groups with enabled marks; generates **no** file. |
+| 9 | **Pattern composer** | PDF path → auto-detect? → names/surnames → nickname → dates (any format) → **ordered pattern parts** (e.g. `name,dd,_,mm,surname,yyyy,special`) → date formats (only if `{date}` is used) → case variants? → leet? → permute? → **max candidates** → workers | Shows the full token table, expands only your pattern, displays the estimate before generating, warns before an unbound 5M+ run, then cracks. Uses `smart --template` under the hood. |
 | 0 | Exit | — | Clean exit (`Bye.`). |
 
 Example session (smart crack, bounded — found within the first candidates because
 the DOB token is generated early):
 
 ```text
-Choose [1/2/3/4/5/6/7/8/0] (0): 1
+Choose [1/2/3/4/5/6/7/8/9/0] (0): 1
 Encrypted PDF path (your own document): C:\path\to\your\ePAN.pdf
-First name: alex
-Surname: mercer
-Nickname: 
-DOB (DDMMYYYY or YYYY-MM-DD): 14051996
+Auto-detect identity hints from the filename/metadata? [y/n] (y): 
+🔎 Auto-detected hints — Identifiers: A123456789 · Dates: 2026-08-04
+First name(s), comma-separated: alex
+Surname(s), comma-separated: mercer
+Nickname(s), comma-separated: 
+DOB (any format, empty=skip): 14051996
 Phone: 
 Email: 
 Company: 
@@ -324,6 +467,26 @@ $ python main.py smart --crack C:\path\to\your\ePAN.pdf --name alex \
 🔓 Recovery complete — Password: 14051996
 Decrypted: C:\path\to\your\ePAN_unlocked.pdf
 Press Enter to continue...
+```
+
+Pattern-composer session (option 9) for a date-only target:
+
+```text
+Choose [1/2/3/4/5/6/7/8/9/0] (0): 9
+Encrypted PDF path (your own document): C:\path\to\your\ePAN.pdf
+Auto-detect identity hints from the filename/metadata? [y/n] (y): 
+First name(s), comma-separated: alex
+Surname(s), comma-separated: mercer
+Nickname(s), comma-separated: 
+Date(s), any format, comma-separated (empty=skip): 14051996
+Pattern parts in order, comma-separated ...: dd,mm,yyyy
+Add lower/UPPER/Cap case variants? [y/n] (n): 
+Add leet-speak variants (a->4, e->3, ...)? [y/n] (n): 
+Permute the part order (all combinations)? [y/n] (n): 
+Template: {dd}{mm}{yyyy} · Estimated candidates: 1
+Max candidates (0 = all) (0): 0
+Workers (0 = CPU count) (0): 0
+🔓 Recovery complete — Password: 14051996
 ```
 
 The TUI is a launcher, not a separate implementation: every action shells out to
@@ -426,6 +589,8 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 ├── destroyer_tui.py           # Rich TUI launcher for every command
 ├── pdf_recover.py             # Parallel recovery engine (fast R≤4 validator, checkpoints, decryption)
 ├── smart_patterns.py          # Smart engine: 34 pattern groups, years 1400–2026, all composites
+├── pattern_builder.py         # Pattern composer: 29 tokens, modifiers, presets, dates, streaming expansion
+├── auto_detect.py             # Filename + metadata identity hints (names, IDs, dates, emails, phones)
 ├── password_forge.py          # Candidate sources (dates, masks, ranges, templates) + strong generation
 ├── wordlist_bridge.py         # Bridge: Destroyer generator → recovery candidates
 ├── pdf_auditor.py             # Security posture / CVE auditor
@@ -440,7 +605,7 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 ├── .dockerignore              # Docker build-context exclusions
 ├── CHANGELOG.md               # Release history (Keep a Changelog / SemVer)
 ├── requirements.txt           # Runtime + dev dependencies
-├── tests/                     # 31 tests: security, forge/recovery, smart patterns
+├── tests/                     # 60 tests: security, forge/recovery, smart patterns, composer, auto-detect
 └── README.md
 ```
 
@@ -473,13 +638,16 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 - **Revision 5/6 files test slowly** → expected by design; prefer targeted sources (`--auto`, profiles, templates) over blind sweeps. `--workers` scales linearly up to CPU count.
 - **Password prompt behaves differently when piped** → masked prompts require a real TTY (Ghostty, Windows Terminal, …). With piped stdin the TUI falls back to a plain prompt automatically, and for scripts pass `-p` explicitly (`encrypt -p`, `generate -o`, …) instead of relying on prompts.
 - **Non-ASCII passwords** → Revision ≤4 passwords are byte-oriented (Latin-1 fast path); unusual encodings fall back to pypdf automatically.
+- **`template uses {pet} but no pet name was supplied`** → the template asked for a token you did not fill; pass `--pet`, remove that token, or use `--list-tokens` to check the name. A typo in a token is also a hard error.
+- **`unrecognised date ...`** → use `14051996`, `14-05-1996`, `1996-05-14`, `14 May 1996`, or force the reading with `--date-order dmy|mdy|ymd`.
+- **Auto-detect found nothing** → the PDF metadata is usually encrypted; detection then uses the filename only. Pass `--name`, `--surname` and `--date` manually, or use `recover --auto` for a full DOB sweep.
 - **Exit code 2** → password not present in the tested space; widen sources or check `--dry-run` sizing first.
 
 ## 🧪 Development
 
 ```bash
 pip install -r requirements.txt   # or: pip install -e ".[dev]"
-pytest                            # 31 tests: auditing/encryption, forge+recovery, smart patterns
+pytest                            # 60 tests: auditing/encryption, forge+recovery, smart patterns, composer, auto-detect
 python main.py --help             # CLI reference
 python destroyer_tui.py           # interactive launcher
 ```

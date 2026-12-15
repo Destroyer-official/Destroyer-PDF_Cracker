@@ -679,37 +679,239 @@ def cli_wordlist(args):
         sys.exit(2)
 
 
+def _split_multi(raw):
+    """Split a repeatable / comma-separated CLI value into clean strings."""
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    values = []
+    for item in items:
+        values.extend(part.strip() for part in str(item).split(",") if part.strip())
+    return values
+
+
+def _unique_list(values):
+    seen = set()
+    result = []
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            result.append(value)
+    return result
+
+
+def _smart_identity(args, detection):
+    """Merge explicit identity flags with auto-detected values (flags win)."""
+    names = _split_multi(getattr(args, "name", None))
+    surnames = _split_multi(getattr(args, "surname", None))
+    nicknames = _split_multi(getattr(args, "nick", None))
+    pets = _split_multi(getattr(args, "pet", None))
+    children = _split_multi(getattr(args, "child", None))
+    emails = _split_multi(getattr(args, "email", None))
+    phones = _split_multi(getattr(args, "phone", None))
+    company = (getattr(args, "company", None) or "").strip() or None
+    city = (getattr(args, "city", None) or "").strip() or None
+    custom = _split_multi(getattr(args, "custom", None))
+    identifiers = []
+
+    if detection is not None:
+        names = names or list(detection.names)
+        surnames = surnames or list(detection.surnames)
+        emails = _unique_list(emails + detection.emails)
+        phones = _unique_list(phones + detection.phones)
+        identifiers = list(detection.identifiers)
+        custom = _unique_list(custom + detection.tokens + detection.identifiers)
+        if not company and detection.companies:
+            company = detection.companies[0]
+
+    return {
+        "names": names,
+        "surnames": surnames,
+        "nicknames": nicknames,
+        "pets": pets,
+        "children": children,
+        "emails": emails,
+        "phones": phones,
+        "company": company,
+        "city": city,
+        "custom": custom,
+        "identifiers": identifiers,
+    }
+
+
+def _collect_dates(args, detection):
+    from pattern_builder import parse_dates
+
+    raw = _split_multi(getattr(args, "date", None))
+    if not raw and getattr(args, "dob", None):
+        raw = [args.dob]
+    if raw:
+        try:
+            return parse_dates(raw, getattr(args, "date_order", "auto"))
+        except Exception as error:
+            raise SystemExit(f"Error: {error}")
+    if detection is not None:
+        return list(detection.parsed_dates)
+    return []
+
+
+def _date_component_tokens(dates):
+    tokens = []
+    for day in dates:
+        tokens.extend([
+            f"{day.day:02d}{day.month:02d}{day.year:04d}",
+            f"{day.year:04d}{day.month:02d}{day.day:02d}",
+            f"{day.day}{day.month}{day.year:04d}",
+            f"{day.day:02d}",
+            f"{day.month:02d}",
+            f"{day.year:04d}",
+            f"{day.year % 100:02d}",
+        ])
+    return _unique_list(tokens)
+
+
+def _render_detection(console, detection):
+    """Show auto-detected hints (never decrypted values)."""
+    rows = detection.summary_rows()
+    if console:
+        table = Table(title="🔎 Auto-detected hints", border_style="magenta")
+        table.add_column("Field", style="bold white")
+        table.add_column("Value", style="bold yellow")
+        for label, value in rows:
+            table.add_row(label, value)
+        console.print(table)
+        for note in detection.notes:
+            console.print(f"[dim]• {note}[/dim]")
+        return
+    print("[i] Auto-detected hints:")
+    for label, value in rows:
+        print(f"    {label:14s}: {value}")
+    for note in detection.notes:
+        print(f"    • {note}")
+
+
 def cli_smart(args):
     """
     Smart password generation + optional PDF crack.
-    Generates 40+ pattern groups (dates, names, numbers, special chars,
-    composites, PINs, phone/email, company/city, family/pet, reverse,
-    keyboard, common passwords, case/leet) by default - zero required input.
+
+    Two modes:
+      * default: 34 pattern groups (dates, names, numbers, special chars,
+        composites, PINs, phone/email, company/city, family/pet, reverse,
+        keyboard, common passwords, case/leet) with zero required input.
+      * explicit: ``--template`` / ``--preset`` / ``--compose`` builds only the
+        exact pattern shapes the operator asks for, with full control over
+        token order, separators, date formats, case and leet variants.
     """
+    from auto_detect import detect_from_path
+    from pattern_builder import (
+        TOKEN_SPECS,
+        PRESET_DESCRIPTIONS,
+        PRESET_TEMPLATES,
+        PatternError,
+        build_options,
+        compose_template,
+        estimate_templates,
+        parse_dates,
+        token_lines,
+        write_template_wordlist,
+    )
     from pdf_recover import inspect_encryption
 
-    # --- Build SmartProfile from CLI fields --------------------------------
-    custom_tokens = list(args.custom or [])
-    if getattr(args, "dob", None):
-        digits = re.sub(r"\D", "", args.dob)
-        if len(digits) == 8:
-            # DDMMYYYY, YYYYMMDD and component parts as custom tokens
-            custom_tokens += [digits, digits[4:] + digits[2:4] + digits[:2],
-                              digits[:2], digits[2:4], digits[4:], digits[6:]]
-        elif digits:
-            custom_tokens.append(digits)
+    console = Console() if Console else None
+
+    # --- Optional auto-detect (filename + readable PDF metadata) -----------
+    detection = None
+    if getattr(args, "auto_detect", None) is not None:
+        target = args.auto_detect or args.crack
+        if not target:
+            raise SystemExit(
+                "Error: --auto-detect needs a PDF path, or combine it with --crack PDF."
+            )
+        if not os.path.exists(target):
+            raise SystemExit(f"Error: file not found: {target}")
+        detection = detect_from_path(target)
+        if not args.quiet:
+            _render_detection(console, detection)
+
+    identity = _smart_identity(args, detection)
+    dates = _collect_dates(args, detection)
+    options = build_options(args)
+
+    # --- Explicit templates / presets / interactive composer ---------------
+    templates = []
+    if getattr(args, "compose", False):
+        try:
+            composed = compose_template(
+                console,
+                {
+                    "names": identity["names"],
+                    "surnames": identity["surnames"],
+                    "nicknames": identity["nicknames"],
+                    "dates": [day.isoformat() for day in dates],
+                },
+            )
+        except PatternError as error:
+            raise SystemExit(f"Error: {error}")
+        templates.append(composed["template"])
+        identity["names"] = identity["names"] or composed["names"]
+        identity["surnames"] = identity["surnames"] or composed["surnames"]
+        identity["nicknames"] = identity["nicknames"] or composed["nicknames"]
+        if not dates and composed["dates"]:
+            dates = parse_dates(composed["dates"], args.date_order)
+        if composed["date_formats"]:
+            options.date_formats = composed["date_formats"]
+        options.case_variants = options.case_variants or composed["case_variants"]
+        options.leet = options.leet or composed["leet"]
+        options.permute = options.permute or composed["permute"]
+
+    templates.extend(getattr(args, "template", None) or [])
+
+    if getattr(args, "template_file", None):
+        try:
+            with open(args.template_file, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        templates.append(line)
+        except OSError as error:
+            raise SystemExit(f"Error: cannot read template file: {error}")
+
+    for preset in getattr(args, "preset", None) or []:
+        if preset not in PRESET_TEMPLATES:
+            raise SystemExit(
+                f"Error: unknown preset '{preset}'. Available: "
+                f"{', '.join(sorted(PRESET_TEMPLATES))}"
+            )
+        templates.extend(PRESET_TEMPLATES[preset])
+
+    # --- Token registry listing (exit before generating anything) ---------
+    if getattr(args, "list_tokens", False):
+        for line in token_lines():
+            print(line)
+        print(f"[i] {len(TOKEN_SPECS)} tokens; "
+              f"{len(PRESET_TEMPLATES)} presets: {', '.join(sorted(PRESET_TEMPLATES))}")
+        for name, description in sorted(PRESET_DESCRIPTIONS.items()):
+            print(f"    {name:20s} {description}")
+        return
+
+    # --- Build SmartProfile -------------------------------------------------
+    custom_tokens = list(identity["custom"])
+    if not templates:
+        # Group mode: inject date components as tokens so date+name composites work.
+        custom_tokens = _unique_list(custom_tokens + _date_component_tokens(dates))
 
     profile = SmartProfile(
-        names=[args.name] if args.name else [],
-        surnames=[args.surname] if args.surname else [],
-        nicknames=[args.nick] if args.nick else [],
-        pet_names=list(args.pet or []),
-        family_names=list(args.child or []),
-        emails=[args.email] if args.email else [],
-        phones=[args.phone] if args.phone else [],
-        company=args.company,
-        city=args.city,
+        names=identity["names"],
+        surnames=identity["surnames"],
+        nicknames=identity["nicknames"],
+        pet_names=identity["pets"],
+        family_names=identity["children"],
+        emails=identity["emails"],
+        phones=identity["phones"],
+        company=identity["company"],
+        city=identity["city"],
         custom_tokens=custom_tokens,
+        identifiers=identity["identifiers"],
     )
 
     # --- Select pattern groups --------------------------------------------
@@ -734,33 +936,67 @@ def cli_smart(args):
         return
 
     # --- Generate wordlist ------------------------------------------------
-    swl = SmartWordlist(
-        profile,
-        groups=sorted(selected),
-        min_len=max(1, args.min_len),
-        max_len=max(args.min_len, args.max_len),
-        max_candidates=getattr(args, "max_candidates", 0) or None,
-    )
-
-    console = Console() if Console else None
-    if console and not args.quiet:
-        est = swl.estimate()
-        table = Table(title="🧠 Smart Pattern Engine", border_style="cyan")
-        table.add_column("Setting", style="bold white")
-        table.add_column("Value", style="bold yellow")
-        table.add_row("Pattern groups", f"{len(selected)} enabled")
-        table.add_row("Estimated candidates", f"{est:,}")
-        table.add_row("Length bounds", f"{swl.min_len}–{swl.max_len}")
-        table.add_row("Profile tokens", f"{len(profile.all_name_tokens())}")
-        console.print(table)
-
-    started = time.perf_counter()
-    if console and not args.quiet:
-        with console.status("[cyan]Generating smart wordlist...[/cyan]"):
-            stats = swl.write_to_file(args.output)
+    if templates:
+        try:
+            estimated = estimate_templates(templates, profile, dates, options)
+        except PatternError as error:
+            raise SystemExit(f"Error: {error}")
+        if console and not args.quiet:
+            table = Table(title="🧩 Pattern Composer", border_style="magenta")
+            table.add_column("Setting", style="bold white")
+            table.add_column("Value", style="bold yellow")
+            table.add_row("Templates", str(len(templates)))
+            for index, template in enumerate(templates[:6], start=1):
+                table.add_row(f"Pattern {index}", template)
+            if len(templates) > 6:
+                table.add_row("…", f"{len(templates) - 6} more")
+            table.add_row("Dates", ", ".join(day.isoformat() for day in dates) or "—")
+            table.add_row("Date formats", ", ".join(options.date_formats))
+            table.add_row("Estimated candidates", f"{estimated:,}")
+            table.add_row("Case / leet / permute",
+                          f"{options.case_variants} / {options.leet} / {options.permute}")
+            table.add_row("Length bounds", f"{options.min_len}–{options.max_len}")
+            table.add_row("Profile tokens", f"{len(profile.all_name_tokens())}")
+            console.print(table)
+        started = time.perf_counter()
+        try:
+            if console and not args.quiet:
+                with console.status("[magenta]Composing pattern candidates...[/magenta]"):
+                    stats = write_template_wordlist(templates, profile, dates, options, args.output)
+            else:
+                stats = write_template_wordlist(templates, profile, dates, options, args.output)
+        except PatternError as error:
+            raise SystemExit(f"Error: {error}")
+        elapsed = time.perf_counter() - started
+        if not args.quiet:
+            for warning in stats.get("warnings", []):
+                print(f"[!] {warning}")
     else:
-        stats = swl.write_to_file(args.output)
-    elapsed = time.perf_counter() - started
+        swl = SmartWordlist(
+            profile,
+            groups=sorted(selected),
+            min_len=max(1, args.min_len),
+            max_len=max(args.min_len, args.max_len),
+            max_candidates=getattr(args, "max_candidates", 0) or None,
+        )
+        if console and not args.quiet:
+            est = swl.estimate()
+            table = Table(title="🧠 Smart Pattern Engine", border_style="cyan")
+            table.add_column("Setting", style="bold white")
+            table.add_column("Value", style="bold yellow")
+            table.add_row("Pattern groups", f"{len(selected)} enabled")
+            table.add_row("Estimated candidates", f"{est:,}")
+            table.add_row("Length bounds", f"{swl.min_len}–{swl.max_len}")
+            table.add_row("Profile tokens", f"{len(profile.all_name_tokens())}")
+            console.print(table)
+
+        started = time.perf_counter()
+        if console and not args.quiet:
+            with console.status("[cyan]Generating smart wordlist...[/cyan]"):
+                stats = swl.write_to_file(args.output)
+        else:
+            stats = swl.write_to_file(args.output)
+        elapsed = time.perf_counter() - started
 
     if console and not args.quiet:
         table = Table(title="🎯 Smart Wordlist Results", border_style="green")
@@ -863,6 +1099,47 @@ def _add_smart_parser(subparsers):
                     help="Disable these pattern groups (repeatable)")
     sm.add_argument("--list-patterns", action="store_true",
                     help="List all available pattern groups and exit")
+    sm.add_argument("--list-tokens", action="store_true",
+                    help="List every pattern-composer token, modifier and preset, then exit")
+
+    # --- Pattern composer (explicit control) ------------------------------
+    sm.add_argument("--template", action="append", metavar="TEMPLATE",
+                    help="Exact pattern to expand, repeatable. Example: "
+                         "'{name}{dd}_{mm}{surname}{yyyy}{special}'. "
+                         "Runs instead of the 34 default groups.")
+    sm.add_argument("--template-file", metavar="PATH",
+                    help="Read one template per line (# comments allowed)")
+    sm.add_argument("--preset", action="append", metavar="PRESET",
+                    help="Built-in template preset: date, date-components, "
+                         "name-date, name-date-special, initials (repeatable)")
+    sm.add_argument("--compose", action="store_true",
+                    help="Interactive pattern composer: choose tokens and their order")
+    sm.add_argument("--date", action="append", metavar="DATE",
+                    help="Date for date tokens, any format and repeatable: "
+                         "14051996, 14-05-1996, 1996-05-14, '14 May 1996'")
+    sm.add_argument("--date-format", action="append", metavar="FORMAT",
+                    help="Layout(s) for {date}: ddmmyyyy, dd-mm-yyyy, yyyymmdd, "
+                         "ddmonyyyy, or a strftime pattern. Comma-separate or repeat.")
+    sm.add_argument("--date-order", choices=("auto", "dmy", "mdy", "ymd"), default="auto",
+                    help="How to read ambiguous numeric dates (default: auto)")
+    sm.add_argument("--separators", metavar="CHARS",
+                    help="Characters used by {sep} (default: none, _ - . @)")
+    sm.add_argument("--specials", metavar="CHARS",
+                    help="Characters used by {special} (default: !@#$%%^&*()_-+=?.)")
+    sm.add_argument("--numbers", metavar="LIST",
+                    help="Comma list for {num} (default: '', 1, 12, 123, 1234, 007, 2024-2026)")
+    sm.add_argument("--number-range", metavar="START:END[:WIDTH]",
+                    help="Range for {n}; e.g. 0:9999 or 0:9999:4 (default 0:9999)")
+    sm.add_argument("--case-variants", action="store_true",
+                    help="Expand identity tokens to lower/UPPER/Cap/Title variants")
+    sm.add_argument("--leet", action="store_true",
+                    help="Expand identity tokens with leet-speak variants")
+    sm.add_argument("--permute", action="store_true",
+                    help="Emit every ordering of the template parts (max 6 parts)")
+    sm.add_argument("--auto-detect", nargs="?", const="", metavar="PDF",
+                    help="Extract identity hints from the PDF filename and readable "
+                         "metadata (use without a value to detect from --crack PDF)")
+
     sm.add_argument("--inspect", type=int, nargs="?", const=50, metavar="N",
                     help="Print first N candidates (default 50)")
     sm.add_argument("--crack", metavar="PDF", help="Immediately test list against this PDF")

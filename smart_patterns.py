@@ -159,6 +159,7 @@ class SmartProfile:
     company: Optional[str] = None
     city: Optional[str] = None
     custom_tokens: List[str] = field(default_factory=list)
+    identifiers: List[str] = field(default_factory=list)
 
     def all_name_tokens(self) -> List[str]:
         tokens: List[str] = []
@@ -671,4 +672,5 @@ def profile_from_fields(**kwargs: Any) -> SmartProfile:
         company=kwargs.get("company"),
         city=kwargs.get("city"),
         custom_tokens=list(kwargs.get("custom_tokens") or []),
+        identifiers=list(kwargs.get("identifiers") or []),
     )

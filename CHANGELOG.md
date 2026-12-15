@@ -3,6 +3,20 @@
 All notable changes to the Destroyer PDF Security Suite are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] — 2026-12-15
+
+### Added
+- **Pattern composer** (`pattern_builder.py`, `smart --template` / `--preset` / `--compose`): exact user-defined patterns with 29 tokens, literal separators, per-token modifiers (`|upper`, `|lower`, `|leet`, `|cases`, `|rev`, …), `--permute` for every part order, `--case-variants`, `--leet`. Streamed, de-duplicated, bounded by `--max`, with hard errors for unknown tokens or missing values.
+- **Flexible date tokens**: `--date`/`--dob` accept `DDMMYYYY`, `YYYYMMDD`, `DD-MM-YYYY`, `YYYY-MM-DD`, `14 May 1996`, `May 14, 1996`, `DDMMYY`, etc.; `--date-format` selects whole-date layouts; `--date-order` resolves ambiguity.
+- **Auto-detection** (`auto_detect.py`, `smart --auto-detect [PDF]`): names/surnames, PAN/coupon identifiers, dates, emails, phones and companies from the PDF filename and readable metadata, all overridable.
+- **TUI pattern composer** (option 9): token table, ordered parts, date formats, case/leet/permute prompts, live estimate and unbound-run warning; option 1 now offers auto-detect with editable suggestions.
+- **Token/preset listing** (`smart --list-tokens`) and template files (`--template-file`).
+- 29 new tests for the composer and auto-detection (60 total).
+
+### Changed
+- `smart` identity fields accept comma-separated lists, and `--dob`/`--date` also feed the default group mode as tokens.
+- README expanded with the pattern-composer reference (tokens, modifiers, presets, rules) and updated TUI guide.
+
 ## [2.0.0] — 2026-12-14
 
 ### Added
