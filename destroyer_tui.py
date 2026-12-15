@@ -59,6 +59,8 @@ def _menu(console):
         ("10", "🌳 PCFG generator (trained, probability-ordered)", "pcfg <corpus> [--crack <pdf>]"),
         ("11", "🕵️ Deep PDF forensics (signatures/compliance)", "forensics <pdf>"),
         ("12", "⚖️ NIST strength check (2025 rules)", "check-password <pw>"),
+        ("13", "📊 Benchmark validator/generation rates", "benchmark [<pdf>]"),
+        ("14", "🗄️ Corpus manager + ranked merge", "corpus / ranked"),
         ("0", "Exit", ""),
     ]
     for num, action, cli in rows:
@@ -394,6 +396,44 @@ def action_forensics(console):
     _run(argv)
 
 
+def action_benchmark(console):
+    pdf = _ask("Encrypted PDF to benchmark (empty=generation only)")
+    argv = ["benchmark"]
+    if pdf:
+        argv.append(pdf)
+    samples = IntPrompt.ask("Validator samples", default=100)
+    argv += ["--samples", str(samples)]
+    _run(argv)
+
+
+def action_corpus(console):
+    mode = Prompt.ask(
+        "Corpus action", choices=["ingest", "ranked"], default="ingest",
+    )
+    if mode == "ranked":
+        sources = _ask("Source wordlists, comma-separated")
+        paths = [item.strip() for item in sources.split(",") if item.strip()]
+        if not paths:
+            return
+        argv = ["ranked", *paths]
+        max_candidates = IntPrompt.ask("Max candidates (0 = all)", default=0)
+        if max_candidates:
+            argv += ["--max", str(max_candidates)]
+        pdf = _ask("Encrypted PDF to test against (empty=generate only)")
+        if pdf:
+            argv += ["--crack", pdf]
+        _run(argv)
+        return
+    files = _ask("Wordlist/corpus files to ingest, comma-separated")
+    paths = [item.strip() for item in files.split(",") if item.strip()]
+    if not paths:
+        return
+    argv = ["corpus", *paths, "--db", _ask("Corpus DB path", "destroyer_corpus.db"), "--stats"]
+    if Confirm.ask("Export deduped corpus afterwards?", default=False):
+        argv += ["--export", _ask("Export path", "corpus_export.txt")]
+    _run(argv)
+
+
 def main():
     if Console is None:
         print("rich is required for the TUI: pip install rich")
@@ -416,6 +456,8 @@ def main():
         "10": action_pcfg,
         "11": action_forensics,
         "12": action_check,
+        "13": action_benchmark,
+        "14": action_corpus,
     }
     while True:
         _menu(console)

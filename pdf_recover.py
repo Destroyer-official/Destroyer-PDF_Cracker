@@ -16,6 +16,7 @@ Performance notes:
 from __future__ import annotations
 
 import hashlib
+import io
 import itertools
 import json
 import logging
@@ -31,6 +32,11 @@ try:
     import pypdf
 except ImportError:  # pragma: no cover - dependency guard
     pypdf = None
+
+try:
+    from crypto_handlers import handler_for
+except Exception:  # pragma: no cover - registry is part of this package
+    handler_for = None  # type: ignore[assignment]
 
 # Wrong-password attempts make pypdf log harmless padding warnings; keep the
 # recovery console readable.
@@ -127,7 +133,19 @@ def inspect_encryption(pdf_path: str) -> EncryptionInfo:
         if std_cf:
             cfm = str(std_cf.get_object().get("/CFM", ""))
 
-    if info.version <= 1:
+    if handler_for is not None:
+        spec = handler_for(info.version, info.revision, cfm=cfm)
+        if spec.name == "Unknown/Future handler":
+            info.algorithm = f"V={info.version} R={info.revision}"
+        else:
+            label = spec.algorithm_label
+            # RC4 labels carry the registry's default (128-bit) key size;
+            # substitute the document's actual /Length when it differs,
+            # preserving the historic label strings exactly.
+            if info.key_bits and "128-bit" in label:
+                label = label.replace("128-bit", f"{info.key_bits}-bit", 1)
+            info.algorithm = label
+    elif info.version <= 1:
         info.algorithm = "RC4 40-bit (Revision 2)"
     elif info.version == 2:
         info.algorithm = f"RC4 {info.key_bits or 128}-bit (Revision 3)"
@@ -471,8 +489,54 @@ def _skip(iterator: Iterable[str], count: int) -> Iterator[str]:
     return it
 
 
-def extract_decrypted(pdf_path: str, password: str, output_path: str) -> None:
-    """Writes an unencrypted copy of the document using the recovered password."""
+def _clone_writer_from_reader(reader):
+    """Builds a writer cloning the (already decrypted) reader's document.
+
+    Tries clone APIs in order of structural fidelity:
+    ``PdfWriter(clone_from=...)`` (preserves attachments/AcroForm/outlines),
+    then ``clone_document_from_reader``, then ``append``.  Returns
+    ``(writer, payload_bytes)`` with the writer already serialised once
+    for validation.  Raises if every approach fails or produces a writer
+    with no pages for a non-empty source, so the caller can fall back to
+    plain page-copying.
+    """
+    expected_pages = len(reader.pages)
+    attempts = []
+
+    def _via_clone_from():
+        return pypdf.PdfWriter(clone_from=reader)
+
+    def _via_clone_document():
+        writer = pypdf.PdfWriter()
+        writer.clone_document_from_reader(reader)
+        return writer
+
+    def _via_append():
+        writer = pypdf.PdfWriter()
+        writer.append(reader)
+        return writer
+
+    attempts = [_via_clone_from, _via_clone_document, _via_append]
+    last_exc: Optional[BaseException] = None
+    for attempt in attempts:
+        try:
+            writer = attempt()
+            if expected_pages and len(writer.pages) == 0:
+                raise ValueError("cloned writer has no pages")
+            # Validate the writer serialises before committing to it.
+            buffer = io.BytesIO()
+            writer.write(buffer)
+            if not buffer.getvalue():
+                raise ValueError("cloned writer produced no output")
+            return writer, buffer.getvalue()
+        except Exception as exc:  # try the next clone strategy
+            last_exc = exc
+            continue
+    raise RuntimeError(f"structure-preserving clone failed: {last_exc}")
+
+
+def _write_page_copy(pdf_path: str, password: str, output_path: str) -> None:
+    """Historic fallback: fresh decrypted reader, copy pages only."""
     reader = pypdf.PdfReader(pdf_path)
     if not reader.decrypt(password):
         raise ValueError("Recovered password no longer decrypts the document")
@@ -481,6 +545,52 @@ def extract_decrypted(pdf_path: str, password: str, output_path: str) -> None:
         writer.add_page(page)
     with open(output_path, "wb") as handle:
         writer.write(handle)
+
+
+def extract_decrypted(
+    pdf_path: str,
+    password: str,
+    output_path: str,
+    preserve_structure: bool = True,
+) -> None:
+    """Writes an unencrypted copy of the document using the recovered password.
+
+    With ``preserve_structure=True`` (the default) the decrypted reader is
+    first cloned into a new writer (``PdfWriter(clone_from=...)`` /
+    ``clone_document_from_reader`` / ``append``), so document-level
+    structure such as the AcroForm, attachments, outlines and annotations
+    survives.  Any failure falls back to the historic page-copy behaviour.
+
+    Note: signature *validity* cannot survive decryption/rewrite -- the
+    structure is preserved, but cryptographic signature validity is not
+    claimed for the output.
+
+    With ``preserve_structure=False`` the historic page-copy behaviour is
+    used directly.
+    """
+    reader = pypdf.PdfReader(pdf_path)
+    if not reader.decrypt(password):
+        raise ValueError("Recovered password no longer decrypts the document")
+
+    if preserve_structure:
+        try:
+            _writer, payload = _clone_writer_from_reader(reader)
+            with open(output_path, "wb") as handle:
+                handle.write(payload)
+            return
+        except Exception:
+            # Fall through to the page-copy fallback with a fresh reader
+            # (clone attempts may have disturbed the original one).
+            pass
+
+    if preserve_structure:
+        _write_page_copy(pdf_path, password, output_path)
+    else:
+        writer = pypdf.PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+        with open(output_path, "wb") as handle:
+            writer.write(handle)
 
 
 class RecoveryEngine:

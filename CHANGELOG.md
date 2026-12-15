@@ -3,6 +3,27 @@
 All notable changes to the Destroyer PDF Security Suite are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] — 2026-12-15
+
+All remaining 2027–2030 roadmap items implemented (parallel-engine build; see `RESEARCH_2027_2030.md` §3 for the status table).
+
+### Added
+- **Ranked stream + corpus manager** (`ranked_stream.py`, `corpus_manager.py`; `destroyer-pdf ranked` / `corpus`): KAPSM-style merging of arbitrary candidate sources ordered by estimated guess number (weakest first, deduped, source offsets), and a SQLite-backed disk corpus with streaming dedup for >2M-entry corpora (RockYou/SecLists-scale), `.gz` ingest, source SHA-256 provenance records, export.
+- **Quantized neural sampler** (`neural_sampler.py`; `pcfg --neural N`): tiny pure-Python single-hidden-layer character model (CBOW context embeddings, SGD, deterministic seeding), int8 weight quantization with save/load — PassBitNet-class CPU-friendly novelty generation behind the PCFG interface, no numpy/GPU needed.
+- **Multilingual keyboard walks** (`keyboard_layouts.py`): physical-position layouts for us/de/fr/cz/ru/ar/el/he/fa/th/vi with deterministic walk generation and cross-layout remapping (worng-layout typing), hashcat 8.1 ruleset parity.
+- **Pattern-composer `--contains`** (`smart --contains FRAG`, repeatable): template candidates filtered by required fragments.
+- **Crypto-agility registry** (`crypto_handlers.py`): Table-driven V/R → algorithm/hashcat-mode/deprecation/quantum-resistance dispatch; unknown/future handlers degrade gracefully. `inspect_encryption` now labels V5/R6 files correctly as Revision 6 (previously mislabelled Revision 5 by a V-only branch).
+- **Object-preserving clone**: `extract_decrypted(..., preserve_structure=True)` and the encryptor now clone via pypdf (`clone_from` first) so attachments/AcroForm/outlines survive decrypt/re-encrypt (structure preserved; signature validity explicitly not claimed), with page-copy fallback.
+- **Legacy-algorithm gate**: `PDFEncryptor(algorithm=..., allow_legacy=False)` refuses non-AES-256 by default (CLI: `encrypt --algorithm/--allow-legacy`), the 2030 transition default.
+- **External tools**: `external_tools.py` — veraPDF discovery + profile inference from XMP (PDF/A parts incl. 4f, PDF/UA-1/2) + `forensics --verapdf` byte-level verdicts when installed; Ghostscript PDF/A-4 export (`destroyer-pdf archive`, clean guidance when absent).
+- **Hybrid PQC signatures** (`pades_hybrid.py`): ML-DSA-44/65/87 detection/keygen and hybrid RSA+ML-DSA signing (verified working in this environment: ML-DSA-65, 3309-byte signatures), PAdES-LTV DSS dictionary build/embed (`/OCSPs /CRLs /Certs /VRI`). Full PAdES CMS `ByteRange` signing documented as the extension point.
+- **Benchmark harness** (`benchmark_harness.py`; `destroyer-pdf benchmark`): measured validator/generation rates vs the 2030 growth model (R6 ≈370–410/s/core native).
+- **CI** (`.github/workflows/ci.yml`): Ubuntu+Windows × Python 3.10/3.12/3.13 — compile, tests, CLI smoke.
+- TUI options **13** (benchmark) and **14** (corpus ingest / ranked merge).
+
+### Tests
+82 → **149 passed, 1 skipped** (67 new: ranked/corpus 22, neural/keyboard 16, crypto/clone 13, external/PAdES 16).
+
 ## [3.0.0] — 2026-12-15
 
 ### Added

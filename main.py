@@ -82,23 +82,29 @@ def cli_encrypt(args):
             print("Aborted.")
             sys.exit(0)
 
-    encryptor = PDFEncryptor(
-        input_pdf=args.input,
-        output_pdf=args.output,
-        user_password=password,
-        owner_password=args.owner_password,
-        source_password=args.source_password,
-        allow_printing=not args.no_print,
-        allow_copying=not args.no_copy,
-        allow_modifying=args.allow_modify,
-        allow_annotations=not args.no_annotations,
-        allow_form_filling=not args.no_forms,
-    )
+    try:
+        encryptor = PDFEncryptor(
+            input_pdf=args.input,
+            output_pdf=args.output,
+            user_password=password,
+            owner_password=args.owner_password,
+            source_password=args.source_password,
+            allow_printing=not args.no_print,
+            allow_copying=not args.no_copy,
+            allow_modifying=args.allow_modify,
+            allow_annotations=not args.no_annotations,
+            allow_form_filling=not args.no_forms,
+            algorithm=getattr(args, "algorithm", "AES-256") or "AES-256",
+            allow_legacy=getattr(args, "allow_legacy", False),
+            preserve_structure=not getattr(args, "no_preserve_structure", False),
+        )
+    except ValueError as error:
+        raise SystemExit(f"Error: {error}")
     result = encryptor.encrypt()
     render_encryption_summary(result)
 
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 
 def cli_password_check(args):
@@ -1184,6 +1190,8 @@ def _add_smart_parser(subparsers):
                     help="Expand identity tokens with leet-speak variants")
     sm.add_argument("--permute", action="store_true",
                     help="Emit every ordering of the template parts (max 6 parts)")
+    sm.add_argument("--contains", action="append", metavar="FRAGMENT",
+                    help="Only emit template candidates containing FRAGMENT (repeatable; hashcat PCFG contains= parity)")
     sm.add_argument("--auto-detect", nargs="?", const="", metavar="PDF",
                     help="Extract identity hints from the PDF filename and readable "
                          "metadata (use without a value to detect from --crack PDF)")
@@ -1259,6 +1267,18 @@ def cli_pcfg(args):
             model.markov_train(seen_train)
             yield from model.generate_markov(args.markov, seed=args.seed,
                                              min_len=args.min_len, max_len=args.max_len)
+        if getattr(args, "neural", 0):
+            # v3.1: tiny quantized neural sampler (pure-Python MLP) trained on
+            # the same corpus; novel candidates after PCFG/Markov.
+            from neural_sampler import QuantizedNeuralSampler
+
+            with open(args.corpus, "r", encoding="utf-8", errors="ignore") as handle:
+                train_words = [line.strip() for line in handle if line.strip()]
+            sampler = QuantizedNeuralSampler(seed=args.seed)
+            sampler.train(train_words, epochs=args.neural_epochs)
+            sampler.quantize()
+            yield from sampler.generate(args.neural, seed=args.seed,
+                                        min_len=args.min_len, max_len=args.max_len)
 
     if args.crack:
         raise SystemExit(_crack_stream(args.crack, candidates(), args.crack_output, args.workers))
@@ -1331,6 +1351,15 @@ def cli_forensics(args):
     print(f"  Signatures: {len(data['signatures'])} | PDF/A declared: {bool(data['compliance'].get('pdf_a'))} | "
           f"ML-DSA present: {bool(data['quantum'].get('ml_dsa_present'))}")
     print(f"  Risk score: {data['risk_score']}/100 (grade {data['grade']})")
+    if getattr(args, "verapdf", False):
+        from external_tools import run_verapdf
+
+        vera = run_verapdf(args.file)
+        if vera is None:
+            print("  veraPDF: not installed (set $VERAPDF or install veraPDF for byte-level PDF/A-UA checks)")
+        else:
+            print(f"  veraPDF ({vera.get('profile')}): passed={vera.get('passed')} "
+                  f"errors={vera.get('errors')} executable={vera.get('executable')}")
     for finding in report.findings:
         print(f"  [{finding.severity.upper():8s}] {finding.id}: {finding.title}")
         print(f"             {finding.detail}")
@@ -1339,6 +1368,83 @@ def cli_forensics(args):
     if args.output:
         with open(args.output, "w", encoding="utf-8") as handle:
             _json.dump(data, handle, indent=2)
+
+
+def cli_corpus(args):
+    """Ingest wordlists into a disk-backed dedup corpus (v3.1)."""
+    from corpus_manager import CorpusManager
+
+    manager = CorpusManager(getattr(args, "db", None) or None)
+    try:
+        for path in args.files or []:
+            stats = manager.ingest(path, label=path)
+            print(f"[+] {path}: {stats['added']:,} added, {stats['duplicates']:,} duplicates "
+                  f"(total {stats['total']:,})")
+        if getattr(args, "stats", False) or not args.files:
+            print(f"[i] Corpus size: {len(manager):,} unique passwords; sources: {len(manager.sources())}")
+            for record in manager.sources():
+                print(f"    - {record.get('label', '')}: +{record.get('added', 0):,} "
+                      f"sha256={str(record.get('sha256', ''))[:16]}…")
+        if getattr(args, "export", None):
+            count = manager.export(args.export, max_candidates=args.max or 0)
+            print(f"[+] Exported {count:,} candidates to {args.export}")
+    finally:
+        manager.close()
+
+
+def cli_ranked(args):
+    """Merge candidate sources by estimated guess number (KAPSM-style, v3.1)."""
+    from ranked_stream import write_ranked
+
+    sources = {}
+    for path in args.sources or []:
+        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+            sources[path] = [line.rstrip("\n") for line in handle if line.strip()]
+    if not sources:
+        raise SystemExit("Error: pass at least one source wordlist")
+    count = write_ranked(sources, args.output, max_candidates=args.max or 0)
+    print(f"[+] {count:,} ranked candidates written to {args.output} "
+          f"(weakest/most-likely first, from {len(sources)} source(s))")
+    if getattr(args, "crack", None):
+        with open(args.output, "r", encoding="utf-8") as handle:
+            candidates = (line.rstrip("\n") for line in handle)
+        raise SystemExit(_crack_stream(args.crack, candidates, args.crack_output, args.workers))
+
+
+def cli_benchmark(args):
+    """Measure validator/generation rates for the 2030 projection model."""
+    import json as _json
+
+    from benchmark_harness import full_benchmark
+
+    report = full_benchmark(getattr(args, "pdf", None), samples=args.samples or 100)
+    if getattr(args, "json", False) or getattr(args, "output", None):
+        payload = _json.dumps(report, indent=2)
+        if getattr(args, "output", None):
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            print(f"[+] Benchmark report written to {args.output}")
+        else:
+            print(payload)
+        return
+    print("[i] Growth model:", report["growth_model"])
+    if "validator" in report:
+        v = report["validator"]
+        print(f"[i] Validator ({v['algorithm']}, {v['mode']}): "
+              f"{v['checks_per_second_single_core']}/s single core over {v['samples']} samples")
+    gen = report["generation"]
+    print(f"[i] Smart generation sample: {gen['words_per_second']} words/s")
+
+
+def cli_archive(args):
+    """Export PDF/A-4 via Ghostscript when available (v3.1)."""
+    from external_tools import ArchiveExportError, export_pdf_a4
+
+    try:
+        result = export_pdf_a4(args.file, args.output)
+    except ArchiveExportError as error:
+        raise SystemExit(f"Error: {error}")
+    print(f"[+] PDF/A-4 export written to {result['output']} via {result['executable']}")
 
 
 def cli_export_hash(args):
@@ -1390,6 +1496,12 @@ def main():
     encrypt_parser.add_argument("--allow-modify", action="store_true", help="Allow modifying contents")
     encrypt_parser.add_argument("--no-annotations", action="store_true", help="Restrict comments and annotations")
     encrypt_parser.add_argument("--no-forms", action="store_true", help="Restrict form filling")
+    encrypt_parser.add_argument("--algorithm", choices=("AES-256", "AES-128"), default="AES-256",
+                                help="Encryption algorithm (AES-128 is legacy and requires --allow-legacy)")
+    encrypt_parser.add_argument("--allow-legacy", action="store_true",
+                                help="Allow legacy algorithms (AES-128); AES-256 R6 is the 2030-safe default")
+    encrypt_parser.add_argument("--no-preserve-structure", action="store_true",
+                                help="Copy pages only instead of preserving structure/attachments/forms")
 
     # Password check subcommand (v3.0: NIST guess-number model)
     pwd_parser = subparsers.add_parser("check-password", help="NIST SP 800-63B-4 strength assessment (guess-number model, blocklist, crack-time projections)")
@@ -1411,6 +1523,8 @@ def main():
     pcfg_parser.add_argument("--weighted", action="store_true", help="Corpus lines are count:password")
     pcfg_parser.add_argument("--export-ruleset", metavar="DIR", help="Also export a hashcat -a 4 PCFG ruleset directory")
     pcfg_parser.add_argument("--markov", type=int, default=0, metavar="N", help="Append N novel Markov-generated candidates")
+    pcfg_parser.add_argument("--neural", type=int, default=0, metavar="N", help="Append N candidates from a tiny quantized neural sampler trained on the corpus")
+    pcfg_parser.add_argument("--neural-epochs", type=int, default=10, help="Neural sampler training epochs (default 10)")
     pcfg_parser.add_argument("--seed", type=int, default=0, help="Seed for Markov generation (default 0)")
     pcfg_parser.add_argument("--min-len", type=int, default=1)
     pcfg_parser.add_argument("--max-len", type=int, default=64)
@@ -1437,6 +1551,8 @@ def main():
     for_parser.add_argument("-p", "--password", help="Document password (your own document) for content inspection")
     for_parser.add_argument("--json", action="store_true", help="Structured JSON report")
     for_parser.add_argument("--sarif", metavar="FILE", help="Also write a SARIF 2.1.0 report for CI")
+    for_parser.add_argument("--verapdf", action="store_true",
+                            help="Also run veraPDF (when installed) for byte-level PDF/A-UA verdicts")
     for_parser.add_argument("-o", "--output", help="Write JSON report to this file")
 
     # Hashcat bridge subcommand (v3.0)
@@ -1590,6 +1706,35 @@ def main():
                     help="Also test candidates as owner passwords (slower, ~half speed on R<=4)")
     wl.add_argument("-q", "--quiet", action="store_true", help="Minimal output")
 
+    # Corpus manager (v3.1)
+    corpus_parser = subparsers.add_parser("corpus", help="Ingest wordlists into a disk-backed dedup corpus (streaming, >2M entries)")
+    corpus_parser.add_argument("files", nargs="*", help="Wordlist/corpus files to ingest (.gz supported)")
+    corpus_parser.add_argument("--db", metavar="PATH", help="Corpus SQLite DB path (default: temporary)")
+    corpus_parser.add_argument("--export", metavar="FILE", help="Export deduped corpus to this file")
+    corpus_parser.add_argument("--max", type=int, default=0, help="Export cap (0 = all)")
+    corpus_parser.add_argument("--stats", action="store_true", help="Print corpus/source statistics")
+
+    # Ranked merge (v3.1)
+    ranked_parser = subparsers.add_parser("ranked", help="Merge wordlists ordered by estimated guess number (weakest first)")
+    ranked_parser.add_argument("sources", nargs="+", help="Source wordlist files to merge")
+    ranked_parser.add_argument("-o", "--output", default="ranked_candidates.txt", help="Output (default: ranked_candidates.txt)")
+    ranked_parser.add_argument("--max", type=int, default=0, help="Stop after N candidates (0 = all)")
+    ranked_parser.add_argument("--crack", metavar="PDF", help="Test ranked candidates against this PDF")
+    ranked_parser.add_argument("--crack-output", metavar="PDF", help="Decrypted output path for --crack")
+    ranked_parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+
+    # Benchmark (v3.1)
+    bench_parser = subparsers.add_parser("benchmark", help="Measure validator/generation rates vs the 2030 projection model")
+    bench_parser.add_argument("pdf", nargs="?", help="Optional encrypted PDF to benchmark the native validator on")
+    bench_parser.add_argument("--samples", type=int, default=100, help="Validator samples (default 100)")
+    bench_parser.add_argument("--json", action="store_true", help="Structured JSON report")
+    bench_parser.add_argument("-o", "--output", help="Write JSON report to this file")
+
+    # PDF/A-4 archive export (v3.1)
+    arch_parser = subparsers.add_parser("archive", help="Export PDF/A-4 archival copy via Ghostscript (when installed)")
+    arch_parser.add_argument("file", help="Source PDF")
+    arch_parser.add_argument("-o", "--output", required=True, help="Output PDF/A-4 PDF path")
+
     args = parser.parse_args()
 
     if args.command == "audit":
@@ -1614,6 +1759,14 @@ def main():
         cli_forensics(args)
     elif args.command == "export-hash":
         cli_export_hash(args)
+    elif args.command == "corpus":
+        cli_corpus(args)
+    elif args.command == "ranked":
+        cli_ranked(args)
+    elif args.command == "benchmark":
+        cli_benchmark(args)
+    elif args.command == "archive":
+        cli_archive(args)
     else:
         parser.print_help()
 

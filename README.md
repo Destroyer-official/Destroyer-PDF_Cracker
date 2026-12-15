@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Standard: ISO 32000-2](https://img.shields.io/badge/Standard-ISO%2032000--2%20(PDF%202.0)-green.svg)](https://www.iso.org/standard/75839.html)
-[![Tests](https://img.shields.io/badge/Tests-82%20passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-149%20passed-brightgreen.svg)]()
 
 **PDF security auditing · AES-256 hardening · authorized password recovery · smart wordlist generation · strong credential generation**
 
@@ -15,7 +15,7 @@
 
 ## 📖 Overview
 
-Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines eleven commands in one CLI (v3.0 adds trained PCFG generation, hashcat-style mangling rules, deep PDF forensics, a hashcat bridge, and a NIST SP 800-63B-4 strength engine — see `RESEARCH_2027_2030.md` for the research basis and 2027–2030 roadmap):
+Destroyer is a production-oriented Python suite for working with password-protected PDFs. It combines fifteen commands in one CLI (v3.0/v3.1 add trained PCFG generation, hashcat-style mangling rules, deep PDF forensics, a hashcat bridge, a NIST SP 800-63B-4 strength engine, a quantized neural sampler, ranked-stream merging, a disk corpus manager, hybrid ML-DSA signatures, veraPDF/PDF-A4 tooling and a benchmark harness — see `RESEARCH_2027_2030.md`):
 
 | Command | Purpose |
 |---|---|
@@ -30,6 +30,10 @@ Destroyer is a production-oriented Python suite for working with password-protec
 | `rules` | Apply hashcat-style mangling rules (`.rule` files or built-in best66-lite/rockyou-lite/years) to a wordlist |
 | `forensics` | Deep PDF forensics: signature/ByteRange coverage, post-signature updates, active content, PDF/A·UA·PAdES signals, ML-DSA/PQC detection, PII exposure, JSON + SARIF |
 | `export-hash` | Export the `$pdf$` hash line for hashcat GPU attacks (modes 10400/10500/10600/10700) with a ready-to-run command |
+| `corpus` | Ingest wordlists into a disk-backed dedup corpus (SQLite, streaming >2M entries, `.gz`, SHA-256 provenance) |
+| `ranked` | Merge candidate sources ordered by estimated guess number (weakest/most-likely first) |
+| `benchmark` | Measured validator/generation rates against the 2030 hardware-growth model |
+| `archive` | Export a PDF/A-4 archival copy via Ghostscript (when installed; clean guidance otherwise) |
 
 A fast Rich-based TUI (`destroyer_tui.py`) wraps every command in an interactive menu, and a Ghostty terminal preset is included for the best rendering experience.
 
@@ -664,7 +668,15 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 ├── pdf_forensics.py           # v3.0: signatures, ByteRange, active content, PDF/A-UA-PAdES-PQC, PII, SARIF
 ├── hashcat_bridge.py          # v3.0: $pdf$ extraction for hashcat modes 10400/10500/10600/10700
 ├── RESEARCH_2027_2030.md      # v3.0: deep-research notes + 2027-2030 roadmap with citations
-├── tests/                     # 82 tests (+1 skip): security, forge/recovery, smart, composer, auto-detect, v3 engines
+├── crypto_handlers.py         # v3.1: V/R handler registry (crypto-agility, future handlers graceful)
+├── ranked_stream.py           # v3.1: guess-number-ordered merging of candidate sources
+├── corpus_manager.py          # v3.1: SQLite disk corpus, streaming dedup >2M, provenance
+├── neural_sampler.py          # v3.1: tiny quantized int8 neural char sampler (pure Python)
+├── keyboard_layouts.py        # v3.1: 11 keyboard layouts, walks + cross-layout remap
+├── external_tools.py          # v3.1: veraPDF + Ghostscript discovery/invocation (graceful absence)
+├── pades_hybrid.py            # v3.1: ML-DSA hybrid signing primitives + PAdES-LTV DSS embedding
+├── benchmark_harness.py       # v3.1: measured rates vs 2030 growth model
+├── tests/                     # 149 tests (+1 skip): security, forge/recovery, smart, composer, auto-detect, v3/v3.1 engines
 └── README.md
 ```
 
@@ -706,7 +718,7 @@ profile-ordered candidates (most-likely formats first) over unbounded sweeps.
 
 ```bash
 pip install -r requirements.txt   # or: pip install -e ".[dev]"
-pytest                            # 82 tests: auditing/encryption, forge+recovery, smart patterns, composer, auto-detect, v3 engines
+pytest                            # 149 tests: auditing/encryption, forge+recovery, smart patterns, composer, auto-detect, v3+v3.1 engines
 python main.py --help             # CLI reference
 python destroyer_tui.py           # interactive launcher
 ```

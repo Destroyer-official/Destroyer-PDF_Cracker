@@ -777,6 +777,9 @@ class PatternOptions:
     max_candidates: Optional[int] = None
     min_len: int = 1
     max_len: int = 64
+    # v3.1: every emitted candidate must contain all fragments (hashcat
+    # PCFG 'contains=' parity). Empty tuple = no filtering.
+    contains: Sequence[str] = ()
 
 
 def _split_values(raw: Optional[str]) -> List[str]:
@@ -849,6 +852,7 @@ def build_options(args: Any) -> PatternOptions:
         max_candidates=getattr(args, "max_candidates", 0) or None,
         min_len=max(1, getattr(args, "min_len", 1) or 1),
         max_len=max(1, getattr(args, "max_len", 64) or 64),
+        contains=tuple(_split_values(",".join(getattr(args, "contains", None) or []))),
     )
 
 
@@ -980,6 +984,10 @@ def expand_templates(
                 for combo in _product(pools):
                     candidate = _assemble(variant, combo)
                     if not (options.min_len <= len(candidate) <= options.max_len):
+                        continue
+                    if options.contains and not all(
+                        frag in candidate for frag in options.contains
+                    ):
                         continue
                     if dedupe:
                         if candidate in seen:
